@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { loadRulesContext } from './rules';
+import { isPrivatePlanningPath } from './privatePathPolicy';
 import { ProviderId } from './providers';
 
 export interface RepoPackOptions {
@@ -23,8 +24,6 @@ export interface RepoPackResult {
 const DEFAULT_INCLUDE_GLOBS = ['**/*.{ts,tsx,js,jsx,json,md,ps1,py,css,html}'];
 const DEFAULT_EXCLUDE_GLOB = '{**/node_modules/**,**/out/**,**/dist/**,**/build/**,**/_extract_*/**,**/_temp_extract_*/**,**/_backups*/**,**/.git/**,**/.harmony/**,**/*.vsix}';
 const MAX_FILE_CHARS = 20000;
-const PRIVATE_PLANNING_EXT = `.${'fa'}${'mily'}.md`;
-const LEGACY_INCLUDE_PRIVATE_SETTING = `orchestrator.include${'Fa'}${'mily'}Files`;
 
 function cfg() {
     return vscode.workspace.getConfiguration('harmony');
@@ -61,7 +60,7 @@ async function findRepoFiles(includeGlobs: string[], excludeGlob: string, maxFil
             const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, glob), excludeGlob, maxFiles * 2);
             for (const uri of uris) {
                 const rel = relative(uri);
-                if (!includePrivateFiles && rel.toLowerCase().endsWith(PRIVATE_PLANNING_EXT)) continue;
+                if (!includePrivateFiles && isPrivatePlanningPath(rel, folder.uri.fsPath)) continue;
                 seen.set(rel, uri);
             }
         }
@@ -78,9 +77,9 @@ export async function createRepoPack(options: RepoPackOptions = {}): Promise<Rep
     const maxFiles = Math.max(1, Math.min(500, options.maxFiles ?? cfg().get<number>('orchestrator.maxFiles') ?? 80));
     const maxChars = Math.max(5000, Math.min(1_500_000, options.maxChars ?? cfg().get<number>('orchestrator.maxContextChars') ?? 120000));
     const config = cfg();
-    const includePrivateFiles = options.includePrivateFiles ?? config.get<boolean>('orchestrator.includePrivateFiles') ?? config.get<boolean>(LEGACY_INCLUDE_PRIVATE_SETTING) ?? false;
+    const includePrivateFiles = options.includePrivateFiles ?? config.get<boolean>('orchestrator.includePrivateFiles') ?? false;
 
-    const rules = await loadRulesContext();
+    const rules = await loadRulesContext({ includePrivateFiles });
     const files = await findRepoFiles(includeGlobs, excludeGlob, maxFiles, includePrivateFiles);
     const included: string[] = [];
     const skipped: string[] = [];

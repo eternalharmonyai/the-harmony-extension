@@ -44,8 +44,10 @@ import { createBoundedOutputChannel, harmonyDebugChannel } from './rendererShiel
 import { registerHarmonyView } from './sidebar';
 import { openComposeView } from './composeView';
 import { CollabDirectProvider, CollabModelPreset, collabTierForPreset, consult, countProviderKeys, discoverModels, EndpointProviderId, getCollabDirectProvider, getCollabModelPreset, getProviderKeys, invalidateKeyCache, isProviderId, KEY_SLOTS, migrateLegacyToSlots, modelFor, providerDisplayName, providerEndpointInfo, PROVIDER_IDS, ProviderId, resolveCollabModel, secretKeyFor, setProviderKeys, Tier } from './providers';
+import { maybeOfferFreshMachineQuickSetup, runFreshMachineQuickSetup } from './freshMachineQuickSetup';
 import { clearVertexVaultCredentials, getVertexVaultDisplayPath, invalidateVertexTokenCache, readVertexVaultSummary, writeVertexVaultCredentials } from './vertexAuth';
-import { clearUsage, onUsageChange, summarize as summarizeUsage, totalCalls, totalTokens } from './costTracker';
+import { clearUsage, onUsageChange, recordRouteGuardEvent, summarize as summarizeUsage, totalCalls, totalTokens } from './costTracker';
+import { validateChatParticipantsManifest } from './chatParticipantManifestGuard';
 import { listSessions, deleteSession } from './sessions';
 import { createHandoffPacket } from './memory';
 import { harmonySelfCleanup, formatBytes } from './cleanup';
@@ -1457,10 +1459,23 @@ export function activate(context: vscode.ExtensionContext) {
                 void cfg.update('vision.fallbackOrder', merged, true);
             }
         }
+        const dsVisionInspect = cfg.inspect<string>('vision.deepseekModel');
+        if (dsVisionInspect?.globalValue === 'deepseek-v4-flash-vision-exp') {
+            void cfg.update('vision.deepseekModel', 'deepseek-flash', true);
+        }
+        if (dsVisionInspect?.workspaceValue === 'deepseek-v4-flash-vision-exp') {
+            void cfg.update('vision.deepseekModel', 'deepseek-flash', false);
+        }
     }
 
     // 0d. Initialize error pattern learning (reads saved config + listens for changes).
     initializeErrorLearning();
+
+    // 0e. Fresh-machine onboarding: invite once when this install has no
+    // provider credential at all. Never runs twice (globalState flag).
+    void maybeOfferFreshMachineQuickSetup(context).catch((err: unknown) => {
+        vscode.window.showWarningMessage(`Harmony Quick-Setup check failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
     
     registerChatHistoryProvider(context);
 
@@ -1479,12 +1494,14 @@ export function activate(context: vscode.ExtensionContext) {
     try {
         registerDeepSeekProvider(context);
     } catch (e) {
+        const errDetail = e instanceof Error ? e.message : String(e);
         console.error('[Harmony] DeepSeek provider registration failed:', e);
-        // No-silent-failures: if the LM provider API is missing (older VS Code),
-        // the user must be told — console.error is never seen (exthost.log doesn't capture it).
-        if (typeof (vscode.lm as any)?.registerLanguageModelChatProvider !== 'function') {
-            vscode.window.showWarningMessage('Harmony: DeepSeek models could not be registered — this VS Code version does not support language model chat providers. Update VS Code to use DeepSeek in the model picker.');
-        }
+        // No-silent-failures (AGENTS.md §6): always record a ledger entry and surface a visible warning.
+        const msg = typeof (vscode.lm as any)?.registerLanguageModelChatProvider !== 'function'
+            ? 'DeepSeek models could not be registered — this VS Code version does not support language model chat providers. Update VS Code to use DeepSeek in the model picker.'
+            : `DeepSeek language model provider failed to register: ${errDetail}`;
+        recordRouteGuardEvent('deepseek', 'native', 'deepseek-lm-provider', msg);
+        void vscode.window.showWarningMessage(`Harmony: ${msg}`);
     }
 
     context.subscriptions.push(
@@ -1579,34 +1596,70 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     // 1. Register native LanguageModelTools (read/list/grep/write/edit/patch/open/run/ask).
-    registerHarmonyTools(context);
-    registerVisualTools(context);
-    registerCompanyTools(context);
-    registerOpsTools(context);
-    registerSelfTools(context);
-    registerCognitionTools(context);
-    registerRepairRestore(context);
-    registerEvidenceTools(context);
-    registerResearchUpgradeTools(context);
-    registerProviderRegistryTools(context);
-    registerSwarmTools(context);
-    registerExoskeletonTools(context);
-    registerDeepOrchestrate(context);
-    registerSymbolTools(context);
-    registerWebSearchTools(context);
-    registerProvenanceTools(context);
-    registerConsensusTools(context);
-    registerChatRecallTool(context);
-    registerItNetworkTools(context);
-    registerWpHostingTools(context);
-    registerCloudConnectorTools(context);
-    // Network diagnostics: a silent redirect of a provider (or Copilot's own)
-    // endpoint hangs chat with no error anywhere. Registers the command and runs
-    // one cheap local pass that speaks only when something is actually wrong.
-    registerNetworkCheck(context);
+    // Wrapped so an older/forked editor lacking vscode.lm.registerTool or a tool error
+    // never aborts activate() before @harmony and the sidebar register (AGENTS.md §6).
+    try {
+        if (typeof vscode.lm?.registerTool !== 'function') {
+            const noToolsApiMsg = 'LanguageModelTools could not register because vscode.lm.registerTool is unavailable in this editor build.';
+            recordRouteGuardEvent('vscode-lm', 'native', 'harmony.lmTools', noToolsApiMsg);
+            void vscode.window.showWarningMessage(`Harmony: ${noToolsApiMsg}`);
+        } else {
+            registerHarmonyTools(context);
+            registerVisualTools(context);
+            registerCompanyTools(context);
+            registerOpsTools(context);
+            registerSelfTools(context);
+            registerCognitionTools(context);
+            registerRepairRestore(context);
+            registerEvidenceTools(context);
+            registerResearchUpgradeTools(context);
+            registerProviderRegistryTools(context);
+            registerSwarmTools(context);
+            registerExoskeletonTools(context);
+            registerDeepOrchestrate(context);
+            registerSymbolTools(context);
+            registerWebSearchTools(context);
+            registerProvenanceTools(context);
+            registerConsensusTools(context);
+            registerChatRecallTool(context);
+            registerItNetworkTools(context);
+            registerWpHostingTools(context);
+            registerCloudConnectorTools(context);
+        }
+        // Network diagnostics: a silent redirect of a provider (or Copilot's own)
+        // endpoint hangs chat with no error anywhere. Registers the command and runs
+        // one cheap local pass that speaks only when something is actually wrong.
+        registerNetworkCheck(context);
+    } catch (toolsErr: unknown) {
+        const toolsErrMsg = `Tool registration encountered an error during activation: ${toolsErr instanceof Error ? toolsErr.message : String(toolsErr)}`;
+        recordRouteGuardEvent('vscode-lm', 'native', 'harmony.lmTools', toolsErrMsg);
+        void vscode.window.showErrorMessage(`Harmony: ${toolsErrMsg}`);
+    }
 
     // 2. Register the @harmony chat participant (lives in the native Chat panel).
-    registerHarmonyParticipant(context);
+    // Guard against proposed-API manifest fields (e.g. "modes" / "isDefault" / "locations")
+    // that cause VS Code's chatExtensionPointHandler to reject @harmony without throwing here (AGENTS.md §6).
+    const participantManifestCheck = validateChatParticipantsManifest(
+        (context.extension.packageJSON ?? {}) as Record<string, unknown>
+    );
+    if (!participantManifestCheck.ok) {
+        const reason = `@harmony chat participant manifest rejected by VS Code rules: ${participantManifestCheck.issues.join(' | ')}`;
+        recordRouteGuardEvent('vscode-lm', 'native', 'harmony.chat', reason);
+        void vscode.window.showErrorMessage(`Harmony: ${reason}`);
+    }
+    try {
+        if (typeof vscode.chat?.createChatParticipant !== 'function') {
+            const missingApiMsg = '@harmony chat participant could not register because vscode.chat.createChatParticipant is unavailable in this editor build.';
+            recordRouteGuardEvent('vscode-lm', 'native', 'harmony.chat', missingApiMsg);
+            void vscode.window.showWarningMessage(`Harmony: ${missingApiMsg}`);
+        } else {
+            registerHarmonyParticipant(context);
+        }
+    } catch (participantErr: unknown) {
+        const errMsg = `@harmony chat participant registration failed: ${participantErr instanceof Error ? participantErr.message : String(participantErr)}`;
+        recordRouteGuardEvent('vscode-lm', 'native', 'harmony.chat', errMsg);
+        void vscode.window.showErrorMessage(`Harmony: ${errMsg}`);
+    }
 
     // 3. Register the Harmony sidebar control panel.
     const view = registerHarmonyView(context);
@@ -4551,6 +4604,11 @@ document.getElementById('cancel').addEventListener('click', () => {
             }
             return { status: imported.length ? 'imported' : 'missing', filePath: selected.fsPath, imported, missing };
         })
+    );
+
+    // Fresh Machine Quick-Setup: one pass over keys, tool approvals, and chat.
+    context.subscriptions.push(
+        vscode.commands.registerCommand('harmony.freshMachineQuickSetup', () => runFreshMachineQuickSetup(context))
     );
 
     // Discover models live from a provider's /models endpoint and offer to set per-tier overrides.

@@ -116,21 +116,36 @@ function npmCommand(): string {
 }
 
 async function execFile(command: string, args: string[], cwd: string, timeoutMs: number): Promise<ProcessRun> {
+    const isWinBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(command);
+    if (isWinBatch && args.some(arg => /[&|<>^%\r\n"`]/.test(arg))) {
+        return { ok: false, stdout: '', stderr: '', code: 'EINVAL', error: 'refused unsafe shell characters in Windows batch arguments' };
+    }
     return new Promise(resolve => {
-        cp.execFile(command, args, {
-            cwd,
-            timeout: timeoutMs,
-            windowsHide: true,
-            maxBuffer: 20 * 1024 * 1024,
-        }, (err, stdout, stderr) => {
-            resolve({
-                ok: !err,
-                stdout: stdout ?? '',
-                stderr: stderr ?? '',
-                code: err ? (err as cp.ExecFileException).code : 0,
-                error: err ? err.message : undefined,
-            });
-        }).on('error', error => resolve({ ok: false, stdout: '', stderr: '', error: error.message }));
+        let settled = false;
+        const finish = (run: ProcessRun) => {
+            if (settled) return;
+            settled = true;
+            resolve(run);
+        };
+        try {
+            cp.execFile(command, args, {
+                cwd,
+                timeout: timeoutMs,
+                windowsHide: true,
+                maxBuffer: 20 * 1024 * 1024,
+                shell: isWinBatch,
+            }, (err, stdout, stderr) => {
+                finish({
+                    ok: !err,
+                    stdout: stdout ?? '',
+                    stderr: stderr ?? '',
+                    code: err ? (err as cp.ExecFileException).code : 0,
+                    error: err ? err.message : undefined,
+                });
+            }).on('error', error => finish({ ok: false, stdout: '', stderr: '', code: (error as NodeJS.ErrnoException).code, error: error.message }));
+        } catch (e: any) {
+            finish({ ok: false, stdout: '', stderr: '', code: (e as NodeJS.ErrnoException)?.code, error: e?.message ?? String(e) });
+        }
     });
 }
 

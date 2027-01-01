@@ -31,6 +31,7 @@ Harmony combines workflow primitives designed for human-in-the-loop coding. Each
 | 📥 [Whisper Mode](#whisper-mode) | Message Harmony **mid-turn** — while it's still working — without opening chat or restarting. A one-way async human→AI side channel. |
 | 🎭 [Concert Hall](#concert-hall) | Persistent multi-agent rooms that survive restarts — a living, reviewable paper trail of the AI's reasoning. |
 | 🎯 [Flow State Mode](#flow-state-mode) | Auto-continues to the next natural step and always asks what's next — designed with neurodivergent users in mind. |
+| 🌊 [Smooth Flow & Undo Capsules](#smooth-flow) | 3-zone reversible autonomy across Harmony Chat & Sovereign Studio (`:8789`) — auto-snapshots workspace files before edits with 1-click `↩ Undo Turn` while hard-stopping blast-radius actions. |
 | 🔗 [Cross-Chat Continuity](#cross-chat-continuity) | One context thread across Copilot, Harmony, Gemini, and the terminal — pick up where you left off. |
 | 🛡️ [Reversible Effect Ledger](#effect-ledger) | Every tracked mutation is recorded and rollback-able — undo file writes, stop spawned processes, recover from interruption. |
 | 🛡️ [Self-Healing Harness](#self-healing-harness) | SHA256-verified checkpointed edits — failed verification rolls back from pre-edit snapshots. |
@@ -45,12 +46,12 @@ Harmony combines workflow primitives designed for human-in-the-loop coding. Each
 ```
 ┌─────────────────────────────────────────────────┐
 │  VS Code / Cursor                               │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
-│  │ @harmony │  │ Sidebar  │  │ 200+ Tools   │  │
-│  │   Chat   │  │ Controls │  │ (primitives, │  │
-│  │Participant│  │ & Board  │  │ swarm, git,  │  │
-│  │          │  │          │  │ browser, ...) │  │
-│  └──────────┘  └──────────┘  └──────┬───────┘  │
+│  ┌───────────┐  ┌───────────┐  ┌──────────────┐ │
+│  │ @harmony  │  │ Sidebar   │  │ 200+ Tools   │ │
+│  │   Chat    │  │ Controls  │  │ (primitives, │ │
+│  │Participant│  │ & Board   │  │ swarm, git,  │ │
+│  │           │  │           │  │ browser, ...)│ │
+│  └───────────┘  └───────────┘  └──────┬───────┘ │
 │                                     │           │
 │         ┌───────────────────────────┘           │
 │         ▼                                       │
@@ -67,12 +68,12 @@ Harmony combines workflow primitives designed for human-in-the-loop coding. Each
 └─────────────┼───────────────────────────────────┘
               │ optional localhost bridge
 ┌─────────────▼───────────────────────────────────┐
-│  Harmony CLI / native backend                    │
-│  default: http://127.0.0.1:8788                  │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
-│  │  Swarm   │  │ Memory & │  │  Self-Healing │  │
-│  │Primitives│  │  Ledger  │  │   Harness     │  │
-│  └──────────┘  └──────────┘  └──────────────┘  │
+│  Harmony CLI / native backend                   │
+│  default: http://127.0.0.1:8788                 │
+│  ┌──────────┐  ┌──────────┐  ┌──────────────┐   │
+│  │  Swarm   │  │ Memory & │  │  Self-Healing│   │
+│  │Primitives│  │  Ledger  │  │   Harness    │   │
+│  └──────────┘  └──────────┘  └──────────────┘   │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -87,7 +88,7 @@ Harmony connects you directly to a diverse set of AI providers through your own 
 | **Broader provider reach** | DeepSeek, Moonshot/Kimi, Kimi Code, Alibaba/Qwen, Zhipu/GLM, Zhipu Coding Plan, Tencent, ByteDance/Doubao, and StepFun — alongside Gemini, OpenAI, OpenRouter, and Anthropic/Claude — all from one extension |
 | **Your keys, your choice** | You decide which providers to configure. No API key means no *model* call to that provider — but it is **not** a fully offline mode. See [Network activity that needs no API key](#network-activity-that-needs-no-api-key). Add providers incrementally as you need them. |
 | **Copilot cross-play** | Use VS Code Copilot for everyday coding while Harmony handles orchestration, multi-model consensus, and document translation |
-| **Local models (planned)** | Native local-first operation is on the roadmap. Today Harmony requires API keys; local model support is in development. |
+| **Sovereign Local (`127.0.0.1`)** | Stream text and tool calls against local OpenAI-compatible servers (Ollama, LM Studio, vLLM on `127.0.0.1`) with zero cloud API keys via `provider: 'local'` |
 
 The local/native backend is optional and remains localhost-first.
 
@@ -105,6 +106,19 @@ Each AI provider supports up to **4 API key slots**, allowing different keys for
 The Harmony sidebar displays `[C]` `[A]` `[E]` `[V]` slot pills next to each provider. A green pill means a key is configured for that slot; a gray pill means no key is set. Click any pill to set or change the key for that slot.
 
 **Legacy key migration:** If you previously configured a single API key for a provider, Harmony automatically migrates it to slot 0 (Chat) on first launch. No manual reconfiguration is needed — your existing keys continue to work.
+
+## What's New in v0.4.24 (including v0.4.18–v0.4.23)
+
+*v0.4.24 adds the Harmony Ask calm cache-warmth pill, an in-panel Fleet toggle, and Sovereign Studio WCAG 2.2 AA accessible controls, and brings together Sovereign Smooth Flow (`guided` · `balanced` · `smooth`) with 1-click Turn Undo Capsules, DeepSeek's `12/25` Visual & Reverse Image Search API (`text_to_image` / `image_to_image`) and `10,000`-character query support, Google Gemini Helium (`gemini-helium`) alongside the full December 2026 multi-provider model refresh, Unified `HarmonyTurnEngine` with Sovereign Local (`127.0.0.1`) streaming and graceful dual-slot drain, Fresh Machine Quick-Setup, `SKILL.md` & `@harmony` manifest guards, and Sleep/Reload Chat Cutoff Recovery with atomic continuity writes.*
+
+- **✨ Harmony Ask Calm Cache-Warmth Pill & Fleet Toggle (`askView.ts`)** — a gentle prompt-cache warmth indicator with no deadline attached: click to cycle **Elapsed → Warmth Window → Compact** (`☕` 5-minute warm, `☕` 1-hour warm, then `🍃 take your time`), remembered per panel, beside a `🚀 Fleet: ON / OFF` pill that toggles Conductor Fleet Mode from the ask panel itself (`aria-pressed`, written through `harmony.orchestrateMode.fleetEnabled`).
+- **♿ Sovereign Studio & Developer Surface Accessibility (`standaloneServer.ts`)** — provides explicit `aria-label` names across all 20 interactive inputs, selects, and textareas, and enforces a `24×24 px` WCAG 2.2 AA minimum target size across pills, copy buttons, and disclosure summaries.
+- **🌊 Sovereign Smooth Flow & 1-Click `↩ Undo Turn` Capsules (`turnUndoCapsule.ts`, `/smooth`)** — introduces a unified experience selector (`🛡️ Guided`, `⚖️ Balanced`, `🌊 Smooth Flow`) shared across Harmony Chat (`harmony.chatPanel`), Sovereign Desktop Studio (`:8789`), Harmony Sidebar, and `/smooth`. Uses a **3-Zone Risk Envelope**: Green/Amber workspace-contained edits and allowlisted local verification scripts run uninterrupted after recording an automatic SHA-256 pre-turn Undo Capsule (`.harmony/snapshots/capsules/`, restorable in one click via `↩ Undo Turn`), while Red blast-radius actions (`git push/reset/clean`, `rm -rf`, `.env*` / key files, `.git/hooks/*`, `.vscode/*`, symlinks/junctions, and outside-workspace paths) fail closed with an inline confirmation stop. While a turn is streaming, pressing `Enter` in the composer steers live via Mid-Turn Whisper without aborting the run.
+- **🔎 DeepSeek `12/25` Visual & Reverse Image Search + `10K` Query Cap (`webSearchCore.ts`)** — upgrades `harmony_web_search` with `search_type: 'text' | 'text_to_image' | 'image_to_image'`, supporting reverse/visual similarity search from `image_url` or workspace-contained local images (`image_path` with symlink/dotfile/containment checks and optional normalized `[0, 1]` `image_region` crop), expands `/v1/tools/search` `query` / `ori_question` capacity from `128` to **`10,000` Unicode characters**, and adds native `after:YYYY-MM-DD` freshness filtering, `authority` / `rerank_score` / `published` citation metadata, and file-mtime cache isolation.
+- **⚡ Google Gemini Helium (`gemini-helium`) & December 2026 Provider Refresh** — adds native `GenerateContent` routing for unversioned `gemini-helium` across all 5 thinking levels (`minimal`..`xhigh`, stepping down to `minimal` on mechanical follow-up tool steps under Context Shield), adds `gemini-nano-banana-3` to Gemini image generation, keeps `gemini-4-argon` selectable in featured dropdowns for Vertex AI & existing projects while defaulting brand-new Gemini configurations to `gemini-4-carbon`, enables `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`) native multimodal vision, and refreshes selectable lineups across Anthropic (`claude-fable-5-2`, `claude-mythos-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5`), OpenAI (`gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`), Alibaba (`qwen4-max`, `qwen3.8-flash`, `qwen4-35b-a3b`), Moonshot (`kimi-k3.1-pro`, `kimi-k3.2-flash`), Tencent (`hy4.1-flash`), OpenRouter, and Zhipu (`glm-5.4`) with model-specific adaptive-thinking and sampling-parameter guards. *(Model availability and pricing vary by account and region — verify in your provider's official console.)*
+- **🔄 Unified `HarmonyTurnEngine`, Sovereign Local (`127.0.0.1`) & Sleep/Reload Cutoff Recovery (`turnEngine.ts`, `continuity.ts`)** — unifies deterministic KV-cache tool-schema sorting, parallel read-only tool batching, Sovereign Local (`provider: 'local'`) loopback SSE tool streaming, and graceful `:8789` / `:8790` dual-slot server drain. Adds cross-boot in-flight turn recovery (`recoverInterruptedInFlightTurn`), collapsible **📜 Recovered previous turn response** cards (`claimCutoffCompletedTurnForUi`) when OS sleep/lock drops VS Code's saved chat bubble after a turn completed on disk, automatic post-edit `.harmony/current-task.json` completion transitions, shadow-target `ChatResponseStream` proxy wrapping for frozen host streams, Fresh Machine Quick-Setup, and `@harmony` manifest + `SKILL.md` YAML frontmatter health checks in `harmony_self_diagnose`.
+
+Full detail: [release-notes-v0.4.24.md](release-notes-v0.4.24.md)
 
 ## What's New in v0.4.17
 
@@ -152,7 +166,7 @@ DOI-first, keyless resolution finds primary sources without any single provider 
 
 ### 🛡️ Agent identity
 
-Cryptographic agent identity (RFC 9421 / Ed25519) lets the institutional harvester prove who it is instead of impersonating a browser — ordinary browsing stays unsigned.
+Cryptographic agent identity (RFC 9421 / Ed25519) lets the institutional harvester verify its identity cryptographically — ordinary browsing stays unsigned.
 
 ### 🔎 Access diagnostics
 
@@ -234,8 +248,6 @@ npm run check:migrations              # the versioned store migration: idempoten
 Changing it makes the existing index `incompatible` — **kept, never deleted** — and needs one Re-index. It applies on the next Hub start.
 
 Indexing also skips generated/bundled artifacts by default (lockfiles, `gen/`, `bin/`, minified files), removing hundreds of near-duplicate chunks. Site-specific exclusions stay in a **local overlay** (`policy.local.json` or `HARMONY_EXCLUDES`) — private names never ship in the binary.
-
-**Still deferred.** Richer telemetry states beyond the state/freshness/failure axes below remain future work.
 
 ### 🔒 One writer, an interrupted commit that heals, and an index that survives reinstall
 
@@ -695,7 +707,7 @@ When OCR doesn't extract usable text, Harmony sends images to a vision model for
 | `harmony.vision.geminiModel` | Gemini Flash (current) | Gemini vision model ID — defaults to Google's current Flash model. Set any Gemini model ID to override (when Gemini is available). |
 | `harmony.vision.qwenModel` | Qwen vision (current) | Alibaba Qwen vision model ID — defaults to Alibaba's current Qwen 3.x model. Set any Qwen vision ID to override (when Alibaba is available). |
 | `harmony.vision.zhipuModel` | GLM-V (current) | Zhipu GLM vision model ID — defaults to Zhipu's current GLM vision model. Set any GLM vision ID to override (when Zhipu is available). |
-| `harmony.vision.deepseekModel` | `deepseek-v4-flash-vision-exp` | DeepSeek vision model ID — the experimental multimodal Flash model. Selectable directly, and part of the auto fallback chain. |
+| `harmony.vision.deepseekModel` | `deepseek-flash` | DeepSeek vision model ID — defaults to `deepseek-flash` (V4.1 native multimodal Flash). Selectable directly, and part of the auto fallback chain. |
 | `harmony.gemini.useFreeQuota` | `false` | When ON, uses Gemini free tier where applicable |
 
 All vision providers require API keys stored in VS Code Secret Storage. Set them via the Harmony sidebar or Command Palette. Provider availability depends on which keys you have configured — there is no primary/secondary hierarchy; routing is determined by your `harmony.vision.provider` setting and which keys are present.
@@ -813,7 +825,7 @@ Harmony's orchestration, DeepSwarm, and Concert Board are built on 15 enterprise
 
 ### Security Design
 
-All 15 primitives hardened through multiple rounds of security review:
+All 15 primitives enforce strict runtime safety invariants:
 
 - **Path traversal protection** — all file paths sanitized, `../` stripped, non-alphanumeric filtered
 - **NaN safety** — division-by-zero guards, zero/negative input clamping on all math operations
@@ -822,9 +834,9 @@ All 15 primitives hardened through multiple rounds of security review:
 - **Sandbox isolation** — code verification only (compile/lint), no runtime execution of untrusted code
 - **Git safety** — isomorphic-git with merge conflict handling, no destructive operations
 
-### Beyond-100% Enhancements
+### Extended Primitive Capabilities
 
-All 15 primitives went through multi-round quality review and hardening. Additionally, 7 "Beyond-100%" enhancements push key primitives beyond standard completeness:
+Seven extended capabilities add concurrency, Bayesian weighting, and semantic clustering across key primitives:
 
 | Primitive | Enhancement |
 |:---|:---|
@@ -924,6 +936,16 @@ Flow State Mode keeps the collaboration alive by auto-continuing to the next nat
 - **Cross-turn momentum** — Harmony remembers what you were working on through continuity ledgers
 
 Where standard AI chat ends every turn with a text question that breaks flow, Flow State Mode weaves the conversation forward — less like scheduled meetings, more like working side-by-side
+
+<a id="smooth-flow"></a>
+
+### 🌊 Sovereign Smooth Flow & Undo Capsules
+
+Smooth Flow (`experience.mode: "smooth"` or `/smooth on`) bridges the gap between constant confirmation popups and unguarded autonomy inside Harmony Chat (`harmony.chatPanel`) and Sovereign Desktop Studio (`:8789`):
+
+- **3-Zone Risk Envelope** — read-only probes, workspace-contained source edits, and allowlisted local verification scripts run smoothly, while external or destructive blast-radius actions (`git push`, `git reset`, `rm -rf`, `.env*` / secret files, `.git/hooks/*`, `.vscode/*`, symlinks, outside-workspace paths) always pause for explicit human approval.
+- **Automatic Turn Undo Capsules** — before the first file mutation in a Smooth Flow turn, Harmony records a SHA-256 verified pre-turn baseline under `.harmony/snapshots/capsules/` and attaches a 1-click **`↩ Undo Turn`** button to the turn receipt.
+- **Live `Enter`-to-Whisper Steering** — while an autonomous turn is running, typing in the composer injects a live Mid-Turn Whisper without stopping the turn.
 
 <a id="cross-chat-continuity"></a>
 

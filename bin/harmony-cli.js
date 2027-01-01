@@ -14295,13 +14295,68 @@ function autonomySplitList(value) {
     return String(value || '').split(',').map(item => item.trim()).filter(Boolean);
 }
 
-function autonomyPrivatePath(value) {
+const DEFAULT_CLI_PRIVATE_EXTENSIONS = ['.private.md', '.local.md'];
+const DENIED_CLI_BROAD_EXTENSIONS = new Set([
+    '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts',
+    '.json', '.jsonl', '.md', '.mdx', '.txt', '.rst',
+    '.py', '.pyi', '.rs', '.go', '.java', '.kt', '.cs', '.c', '.cc', '.cpp', '.h', '.hpp',
+    '.css', '.scss', '.less', '.html', '.htm', '.svg', '.xml',
+    '.yml', '.yaml', '.toml', '.ini', '.cfg', '.lock', '.sh', '.bash', '.ps1', '.cmd', '.bat',
+]);
+const cliPrivateExtensionsCache = new Map();
+
+function getCliPrivateExtensions(root) {
+    const envOverride = String(process.env.HARMONY_PRIVATE_EXTENSIONS_FILE || '').trim();
+    const resolvedRoot = root && String(root).trim() ? path.resolve(String(root).trim()) : '';
+    const cacheKey = `${envOverride}::${process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot}`;
+    const now = Date.now();
+    const hit = cliPrivateExtensionsCache.get(cacheKey);
+    if (hit && now - hit.at < 5000) {
+        return hit.exts;
+    }
+    const seen = new Set(DEFAULT_CLI_PRIVATE_EXTENSIONS);
+    const candidates = [];
+    if (envOverride) {
+        candidates.push(envOverride);
+    } else {
+        try {
+            const home = os.homedir();
+            if (home) candidates.push(path.join(home, '.harmony-hygiene', 'private-extensions.txt'));
+        } catch { /* ignore */ }
+    }
+    if (resolvedRoot) candidates.push(path.join(resolvedRoot, '.harmony', 'private-extensions.txt'));
+    let customCount = 0;
+    for (const file of candidates) {
+        if (customCount >= 32) break;
+        try {
+            if (!fs.existsSync(file)) continue;
+            for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+                if (customCount >= 32) break;
+                const t = line.trim().toLowerCase();
+                if (!t || t.startsWith('#')) continue;
+                const ext = t.startsWith('.') ? t : `.${t}`;
+                if (/^\.[a-z0-9][a-z0-9._-]{1,63}$/.test(ext) && !ext.includes('..') && !ext.endsWith('.') && !DENIED_CLI_BROAD_EXTENSIONS.has(ext) && !seen.has(ext)) {
+                    seen.add(ext);
+                    customCount += 1;
+                }
+            }
+        } catch { /* ignore */ }
+    }
+    if (cliPrivateExtensionsCache.size >= 32) cliPrivateExtensionsCache.clear();
+    const exts = Object.freeze(Array.from(seen));
+    cliPrivateExtensionsCache.set(cacheKey, { at: now, exts });
+    return exts;
+}
+
+function autonomyPrivatePath(value, root) {
     const lower = autonomyNormalizePath(value).toLowerCase();
-    return lower.startsWith('.harmony/')
+    if (lower.startsWith('.harmony/')
         || lower.includes('/.harmony/')
         || lower.startsWith('.git/')
-        || lower.includes('/.git/')
-        || lower.endsWith(`.${'fa'}${'mily'}.md`);
+        || lower.includes('/.git/')) {
+        return true;
+    }
+    return getCliPrivateExtensions(root).some(ext => lower.endsWith(ext));
 }
 
 function autonomySecretLookingPath(value) {
@@ -14426,7 +14481,7 @@ async function autonomyDryRunContract(root, options) {
     let stepsRemaining = maxSteps;
     for (const { proposal, path: proposalPath } of proposalRecords) {
         const targetPaths = uniqueAutonomyPaths(Array.isArray(proposal.targetPaths) ? proposal.targetPaths : []);
-        const blockedTargets = uniqueAutonomyPaths([...(Array.isArray(proposal.blockedTargetPaths) ? proposal.blockedTargetPaths : []), ...targetPaths.filter(target => autonomyPrivatePath(target) || autonomySecretLookingPath(target))]);
+        const blockedTargets = uniqueAutonomyPaths([...(Array.isArray(proposal.blockedTargetPaths) ? proposal.blockedTargetPaths : []), ...targetPaths.filter(target => autonomyPrivatePath(target, root) || autonomySecretLookingPath(target))]);
         const stepChecks = [];
         if (proposal.applied) stepChecks.push('proposal is already marked applied/executed');
         if (!proposal.executionEnabled) stepChecks.push('proposal executionEnabled=false');
@@ -17375,12 +17430,27 @@ const SNAPSHOT_TEXT_EXTS = new Set([
     '.ts', '.tsx', '.js', '.jsx', '.json', '.md', '.txt', '.yml', '.yaml', '.toml', '.ps1', '.css', '.html', '.rs', '.py', '.cs', '.go', '.java', '.xml',
 ]);
 
+const SNAPSHOT_SENSITIVE_SEGMENT_RE = /(?:^|[-_.])(?:secret|secrets|credential|credentials|apikey|apikeys|api[-_]?keys?|private[-_]?keys?|access[-_]?keys?|auth[-_]?keys?|secret[-_]?keys?)(?:$|[-_.])/;
+const SNAPSHOT_SENSITIVE_BASENAME_RE = /^(?:\.ssh|\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..+)?|authorized_keys(?:\..+)?|known_hosts(?:\..+)?|\.?keys?)$/;
+const SNAPSHOT_SENSITIVE_EXT_RE = /\.(?:pem|key|pfx|p12|kdbx|ppk|p8|jks|keystore|gpg)$/;
+
+function isSensitiveSnapshotSegment(part) {
+    return SNAPSHOT_SENSITIVE_SEGMENT_RE.test(part)
+        || SNAPSHOT_SENSITIVE_BASENAME_RE.test(part)
+        || SNAPSHOT_SENSITIVE_EXT_RE.test(part);
+}
+
 function shouldSkipSnapshotPath(relativePath) {
     const normalized = normalizePath(relativePath).toLowerCase();
     const parts = normalized.split('/').filter(Boolean);
     if (parts.some(part => SNAPSHOT_EXCLUDED_PARTS.has(part))) return true;
-    if (parts.some(part => part.includes('secret') || part.includes('credential') || part.includes('key'))) return true;
-    return SNAPSHOT_EXCLUDED_PREFIXES.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`));
+    if (parts.some(isSensitiveSnapshotSegment)) return true;
+    return SNAPSHOT_EXCLUDED_PREFIXES.some(prefix =>
+        normalized === prefix
+        || normalized.startsWith(`${prefix}/`)
+        || normalized.endsWith(`/${prefix}`)
+        || normalized.includes(`/${prefix}/`)
+    );
 }
 
 function safeWorkspaceRestoreTarget(root, relativePath) {

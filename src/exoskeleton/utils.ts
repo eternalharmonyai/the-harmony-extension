@@ -29,18 +29,42 @@ export async function runCommand(
     const t0 = Date.now();
     const timeoutMs = options?.timeoutMs ?? 60_000;
 
-    // Windows needs .cmd suffix for npm/npx/etc.
-    const resolvedCommand = process.platform === 'win32'
-        ? (command.endsWith('.cmd') ? command : `${command}.cmd`)
-        : command;
+    // On Windows, Node/JS package manager CLIs ship as .cmd wrappers, while git/node/python are .exe.
+    // Node 20.12+ throws synchronous EINVAL if a .cmd/.bat file is spawned without shell:true.
+    const needsCmdSuffix = process.platform === 'win32'
+        && /^(npm|npx|pnpm|yarn|corepack)$/i.test(command);
+    const resolvedCommand = needsCmdSuffix ? `${command}.cmd` : command;
+    const isWinBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedCommand);
+    if (isWinBatch && args.some(arg => /[&|<>^%\r\n"`]/.test(arg))) {
+        return {
+            stdout: '',
+            stderr: 'Refused unsafe shell characters in Windows batch command arguments.',
+            exitCode: 1,
+            durationMs: Date.now() - t0,
+            timedOut: false,
+        };
+    }
 
     return new Promise((resolve) => {
-        const proc = cp.spawn(resolvedCommand, args, {
-            cwd: options?.cwd,
-            env: { ...process.env, ...options?.env },
-            stdio: ['ignore', 'pipe', 'pipe'],
-            windowsHide: true,
-        });
+        let proc: cp.ChildProcess;
+        try {
+            proc = cp.spawn(resolvedCommand, args, {
+                cwd: options?.cwd,
+                env: { ...process.env, ...options?.env },
+                stdio: ['ignore', 'pipe', 'pipe'],
+                windowsHide: true,
+                shell: isWinBatch,
+            });
+        } catch (err: any) {
+            resolve({
+                stdout: '',
+                stderr: err?.message || String(err),
+                exitCode: 1,
+                durationMs: Date.now() - t0,
+                timedOut: false,
+            });
+            return;
+        }
 
         let stdout = '';
         let stderr = '';

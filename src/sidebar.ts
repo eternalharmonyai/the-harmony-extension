@@ -268,6 +268,17 @@ export class HarmonyViewProvider implements vscode.WebviewViewProvider {
                             void this.refresh();
                         }
                         break;
+                    case 'setExperienceMode': {
+                        const expVal = String(msg.value ?? '');
+                        if (expVal === 'guided' || expVal === 'balanced' || expVal === 'smooth') {
+                            const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+                            await writeStudioSetting(wsRoot, 'experience.mode', expVal);
+                            this.scheduleRefresh();
+                        } else {
+                            vscode.window.showWarningMessage(`Harmony: ignored unexpected experience-mode value "${expVal.slice(0, 20)}".`);
+                        }
+                        break;
+                    }
                     case 'setCostShieldWorkerRoute':
                         if (typeof msg.value === 'string' && msg.value.trim()) {
                             const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
@@ -392,17 +403,29 @@ export class HarmonyViewProvider implements vscode.WebviewViewProvider {
                       await vscode.workspace.getConfiguration('harmony')
                         .update('sidebar.mode', msg.value ? 'compact' : 'full', true);
                       break;
-                    case 'setLanguage':
-                      await vscode.workspace.getConfiguration('harmony')
-                        .update('language', msg.value, true);
-                      if (this.view) this.view.webview.html = this.renderShell(this.view.webview);
+                    case 'setLanguage': {
+                      const langVal = String(msg.value ?? '');
+                      if (langVal === 'en' || langVal === 'zh') {
+                        await vscode.workspace.getConfiguration('harmony')
+                          .update('language', langVal, true);
+                        this.lastStateHash = '';
+                        this.lastPostedHash = '';
+                        if (this.view) this.view.webview.html = this.renderShell(this.view.webview);
+                        this.scheduleRefresh();
+                      } else {
+                        vscode.window.showWarningMessage(`Harmony: ignored unexpected language value "${langVal.slice(0, 20)}".`);
+                      }
                       break;
+                    }
                     case 'disableSidebarIsolation':
                       // Isolation exits: 'Switch to full sidebar...' → 'full';
                       // 'Switch to compact sidebar...' → gentle step-down to 'compact'.
                       await vscode.workspace.getConfiguration('harmony')
                         .update('sidebar.mode', msg.target === 'full' ? 'full' : 'compact', true);
+                      this.lastStateHash = '';
+                      this.lastPostedHash = '';
                       if (this.view) this.view.webview.html = this.renderShell(this.view.webview);
+                      this.scheduleRefresh();
                       break;
                     case 'configureSidebarMode':
                       await vscode.commands.executeCommand('harmony.configureSidebarMode');
@@ -415,7 +438,10 @@ export class HarmonyViewProvider implements vscode.WebviewViewProvider {
                       break;
                     case 'reloadProfiles':
                       await ProfileRegistry.getInstance().loadAll();
+                      this.lastStateHash = '';
+                      this.lastPostedHash = '';
                       if (this.view) this.view.webview.html = this.renderShell(this.view.webview);
+                      this.scheduleRefresh();
                       break;
                     case 'createProfile':
                       await this.createProfileWizard();
@@ -837,6 +863,7 @@ export class HarmonyViewProvider implements vscode.WebviewViewProvider {
             planOnly: !!cfg.get<boolean>('planOnlyMode'),
             bigGunsMode: cfg.get<string>('bigGunsMode') || (cfg.get<boolean>('bigGunsAutoApprove') ? 'all' : 'off'),
             plannerEnforced: !!cfg.get<boolean>('plannerEnforced'),
+            experienceMode: cfg.get<string>('experience.mode') ?? 'guided',
             costShieldMode: cfg.get<string>('costShield.mode') ?? 'auto',
             costShieldWorkerRoute: cfg.get<string>('costShield.workerRoute') ?? 'agentsProfile',
             checkpoint: !!cfg.get<boolean>('checkpointMode'),
@@ -866,7 +893,7 @@ export class HarmonyViewProvider implements vscode.WebviewViewProvider {
               if (provider === 'auto') return 'auto';
               if (provider === 'zhipu') return cfg.get<string>('vision.zhipuModel') || 'glm-5v-turbo';
               if (provider === 'alibaba') return cfg.get<string>('vision.qwenModel') || 'qwen3.8-max';
-              if (provider === 'deepseek') return cfg.get<string>('vision.deepseekModel') || 'deepseek-v4-flash-vision-exp';
+              if (provider === 'deepseek') return cfg.get<string>('vision.deepseekModel') || 'deepseek-flash';
               return cfg.get<string>('vision.geminiModel') || 'gemini-3.8-flash';
             })(),
             autoGeminiModel: cfg.get<string>('vision.autoGeminiModel') ?? 'gemini-3.8-flash',
@@ -1376,7 +1403,7 @@ export class HarmonyViewProvider implements vscode.WebviewViewProvider {
       </span>
     </div>
     <div id="quick-hub-links-list" class="quick-hub-links">
-      <button type="button" class="smart-jump" data-jump="sec-frontier" title="Jump directly to Primary Provider &amp; Frontier Model selector (gemini-4-argon, gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen, gpt-6-astra, claude-fable-5-1, deepseek)">🌟 ${lm.getString('quickHub.frontier')}</button>
+      <button type="button" class="smart-jump" data-jump="sec-frontier" title="Jump directly to Primary Provider &amp; Frontier Model selector (gemini-helium, gemini-4-carbon, gemini-4-neon, gpt-6.3-astra, claude-fable-5-2, claude-opus-5-6, deepseek)">🌟 ${lm.getString('quickHub.frontier')}</button>
       <button type="button" class="smart-jump" data-jump="sec-orchestrate">⚡ ${lm.getString('quickHub.orchestrate')}</button>
       <button type="button" class="smart-jump" data-jump="sec-cost-shield">🛡️ ${lm.getString('quickHub.costShield')}</button>
       <button type="button" class="smart-jump" data-jump="sec-whisper" id="quick-hub-whisper-btn">📥 ${lm.getString('quickHub.whisper')}</button>
@@ -1535,6 +1562,15 @@ ${PROVIDER_IDS.map(p => {
   <h3>${lm.getString('steering.title')}</h3>
   <div class="status" id="steering-status" style="margin-bottom:6px;"></div>
   <div class="stack">
+    <div style="margin:2px 0 6px;padding:8px;border:1px solid rgba(34,211,238,0.4);border-radius:6px;background:rgba(6,182,212,0.08);">
+      <div style="font-size:11px;font-weight:600;margin-bottom:4px;">🌊 ${lm.getString('steering.experienceLabel')}</div>
+      <select id="experience-mode" style="width:100%;margin-bottom:4px;">
+        <option value="guided">${lm.getString('steering.experienceGuided')}</option>
+        <option value="balanced">${lm.getString('steering.experienceBalanced')}</option>
+        <option value="smooth">${lm.getString('steering.experienceSmooth')}</option>
+      </select>
+      <div class="hint" style="font-size:10px;line-height:1.35;">${lm.getString('steering.experienceHint')}</div>
+    </div>
     <label class="row"><input type="checkbox" id="auto-approve"> ${lm.getString('steering.autoApprove')}</label>
     <div class="disclaimer">⚠️ ${lm.getString('steering.autoApproveDisclaimer')}</div>
     <label class="row"><input type="checkbox" id="plan-only"> ${lm.getString('steering.planOnly')}</label>
@@ -1631,9 +1667,11 @@ ${PROVIDER_IDS.map(p => {
       <option value="alibaba">${lm.getString('visual.alibabaOnly')}</option>
       <option value="deepseek">${lm.getString('visual.deepseekOnly')}</option>
       <optgroup label="Gemini">
+        <option value="gemini-helium">gemini-helium (Gemini Helium — fast multimodal)</option>
         <option value="gemini-4-hydrogen">gemini-4-hydrogen (Gemini 4 fast)</option>
         <option value="gemini-4-neon">gemini-4-neon (Gemini 4 Pareto frontier)</option>
         <option value="gemini-4-carbon">gemini-4-carbon (Gemini 4 frontier)</option>
+        <option value="gemini-4-argon">gemini-4-argon (Gemini 4 Argon — Vertex AI / existing projects)</option>
         <option value="gemini-3.8-flash">gemini-3.8-flash ${lm.getString('visual.desc.gemini38Flash')}</option>
         <option value="gemini-3.7-flash">gemini-3.7-flash</option>
         <option value="gemini-3.6-flash">gemini-3.6-flash</option>
@@ -1647,12 +1685,14 @@ ${PROVIDER_IDS.map(p => {
         <option value="glm-5.3-flash">glm-5.3-flash ${lm.getString('visual.desc.glm53Flash')}</option>
       </optgroup>
       <optgroup label="Alibaba / Qwen-VL">
+        <option value="qwen3.8-flash">qwen3.8-flash (1M fast multimodal)</option>
         <option value="qwen3.8-max">qwen3.8-max ${lm.getString('visual.desc.qwen38Max')}</option>
         <option value="qwen3.7-plus">qwen3.7-plus ${lm.getString('visual.desc.qwen37Plus')}</option>
         <option value="qwen-vl-max">qwen-vl-max ${lm.getString('visual.desc.qwenVlMax')}</option>
         <option value="qwen-vl-plus">qwen-vl-plus ${lm.getString('visual.desc.qwenVlPlus')}</option>
       </optgroup>
       <optgroup label="DeepSeek">
+        <option value="deepseek-flash">deepseek-flash ${lm.getString('visual.desc.deepseekFlash')}</option>
         <option value="deepseek-v4-flash-vision-exp">deepseek-v4-flash-vision-exp ${lm.getString('visual.desc.deepseekV4FlashVisionExp')}</option>
       </optgroup>
     </select>
@@ -1664,9 +1704,11 @@ ${PROVIDER_IDS.map(p => {
     <div id="auto-vision-models" style="display:none; margin-top:4px; margin-left:8px;">
       <div style="font-size:10px; margin-bottom:2px;">${lm.getString('visual.autoGeminiModel')}</div>
       <select id="auto-gemini-model">
+        <option value="gemini-helium">gemini-helium</option>
         <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
         <option value="gemini-4-neon">gemini-4-neon</option>
         <option value="gemini-4-carbon">gemini-4-carbon</option>
+        <option value="gemini-4-argon">gemini-4-argon</option>
         <option value="gemini-3.8-flash">gemini-3.8-flash</option>
         <option value="gemini-3.7-flash">gemini-3.7-flash</option>
         <option value="gemini-3.6-flash">gemini-3.6-flash</option>
@@ -1676,6 +1718,7 @@ ${PROVIDER_IDS.map(p => {
       </select>
       <div style="font-size:10px; margin-bottom:2px; margin-top:4px;">${lm.getString('visual.autoQwenModel')}</div>
       <select id="auto-qwen-model">
+        <option value="qwen3.8-flash">qwen3.8-flash</option>
         <option value="qwen3.8-max">qwen3.8-max</option>
         <option value="qwen3.7-plus">qwen3.7-plus</option>
         <option value="qwen-vl-max">qwen-vl-max</option>
@@ -2153,6 +2196,7 @@ ${PROVIDER_IDS.map(p => {
     $('plan-only').checked = !!s.planOnly;
     $('big-guns-mode').value = s.bigGunsMode || 'off';
     $('planner-enforced').checked = !!s.plannerEnforced;
+    if ($('experience-mode')) $('experience-mode').value = s.experienceMode || 'guided';
     if ($('cost-shield-mode')) $('cost-shield-mode').value = s.costShieldMode || 'auto';
     if ($('cost-shield-worker-route')) $('cost-shield-worker-route').value = s.costShieldWorkerRoute || 'agentsProfile';
     if ($('cost-shield-summary')) {
@@ -2830,6 +2874,7 @@ $('triple-check-auto').checked = !!s.tripleCheckAuto;
   $('plan-only').addEventListener('change', (e) => vscode.postMessage({ type: 'togglePlanOnly', value: e.target.checked }));
   $('big-guns-mode').addEventListener('change', (e) => vscode.postMessage({ type: 'setBigGunsMode', value: e.target.value }));
   $('planner-enforced').addEventListener('change', (e) => vscode.postMessage({ type: 'togglePlannerEnforced', value: e.target.checked }));
+  if ($('experience-mode')) $('experience-mode').addEventListener('change', (e) => vscode.postMessage({ type: 'setExperienceMode', value: e.target.value }));
   if ($('cost-shield-mode')) $('cost-shield-mode').addEventListener('change', (e) => vscode.postMessage({ type: 'setCostShieldMode', value: e.target.value }));
   if ($('cost-shield-worker-route')) $('cost-shield-worker-route').addEventListener('change', (e) => vscode.postMessage({ type: 'setCostShieldWorkerRoute', value: e.target.value }));
   if ($('launch-studio-window')) $('launch-studio-window').addEventListener('click', () => vscode.postMessage({ type: 'launchStudioWindow' }));

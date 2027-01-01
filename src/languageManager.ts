@@ -22,7 +22,7 @@ export class LanguageManager {
       this.enStrings = {};
       this.zhStrings = {};
     }
-    vscode.workspace.onDidChangeConfiguration(e => {
+    vscode.workspace?.onDidChangeConfiguration?.(e => {
       if (e.affectsConfiguration('harmony.language')) {
         this.currentLang = this.getSetting();
         this.notifyListeners();
@@ -36,7 +36,7 @@ export class LanguageManager {
   }
 
   private getSetting(): Language {
-    const val = vscode.workspace.getConfiguration('harmony').get<string>('language');
+    const val = vscode.workspace?.getConfiguration?.('harmony')?.get<string>('language');
     return val === 'zh' ? 'zh' : 'en';
   }
 

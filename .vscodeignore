@@ -24,6 +24,8 @@ out/*.md
 _*/**
 *_000/
 *.zip
+*.7z
+*.xz
 *.vsix
 *.vsix.bak
 _test_extract*/**
@@ -46,18 +48,21 @@ _temp_extract_*/**
 extension/
 .github/
 
-# Dev/test scripts and specs.
+# Dev/test scripts, TypeScript source, and specs (compiled JS ships in out/**).
+src/**
+test/**
+out/**/__tests__/**
+jest.config.js
+tsconfig.json
 scripts/**
 spec/**
 
 # Runtime OCR helper script.
 !scripts/ocr_text.py
 
-# Generated dependencies/build outputs.
+# Generated dependencies/build outputs (compiled Tauri binary ships in bin/harmony-native-control.exe).
 companion-extensions/**
-native-ui/node_modules/**
-native-ui/dist/**
-native-ui/src-tauri/target/**
+native-ui/**
 
 # Native build artifacts and source.
 **/*.pdb

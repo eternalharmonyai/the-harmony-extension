@@ -71,7 +71,7 @@ const MODELS: DeepSeekModelInfo[] = [
         version: 'v4.1-flash',
         maxInputTokens: 1048576,
         maxOutputTokens: 393216,
-        capabilities: { toolCalling: true },
+        capabilities: { toolCalling: true, imageInput: true },
         apiModel: 'deepseek-flash',
     },
     {
@@ -81,7 +81,7 @@ const MODELS: DeepSeekModelInfo[] = [
         version: 'v4-flash',
         maxInputTokens: 1048576,
         maxOutputTokens: 393216,
-        capabilities: { toolCalling: true },
+        capabilities: { toolCalling: true, imageInput: true },
         apiModel: 'deepseek-v4-flash',
     },
     {
@@ -96,7 +96,7 @@ const MODELS: DeepSeekModelInfo[] = [
     },
     {
         id: 'deepseek-v4-flash-vision-exp',
-        name: 'DeepSeek V4 Flash Vision (exp)',
+        name: 'DeepSeek V4 Flash Vision (legacy)',
         family: VENDOR,
         version: 'v4-flash-vision-exp',
         maxInputTokens: 1048576,
@@ -206,14 +206,15 @@ function toNormalizedMessage(msg: vscode.LanguageModelChatRequestMessage): Norma
 }
 
 /**
- * Render one normalized message's text as API content. Only the vision model
- * gets a multimodal array; everything else sends plain text so we never hand a
+ * Render one normalized message's text as API content. Models declaring
+ * imageInput (deepseek-flash and legacy Flash aliases) get a multimodal array;
+ * text-only models (deepseek-v4-pro) send plain text so we never hand a
  * non-vision model a shape it will reject.
  */
 function makeContentRenderer(model: DeepSeekModelInfo) {
     return (text: string, message: NormalizedMessage): string | unknown[] => {
         const media = message.media ?? [];
-        if (model.apiModel !== 'deepseek-v4-flash-vision-exp' || media.length === 0) {
+        if (!model.capabilities?.imageInput || media.length === 0) {
             return text;
         }
         const out: any[] = [];

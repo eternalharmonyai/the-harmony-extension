@@ -59,3 +59,26 @@ register must produce a user-visible signal and a ledger entry. If a code path
 can fail, it must be able to say so — and the say-so must reach a surface a
 human actually reads (a message, a chat marker, or the usage ledger), never
 just a console log that extension hosts don't capture.
+
+## 7. Highest quality ON the fastest path
+
+Evaluate every candidate approach on **both** axes together:
+
+1. **Durable, enterprise-grade quality** (root-cause fix, clean invariants, regression gate).
+2. **Total end-to-end time** — including rework, debugging, and future cleanup.
+
+A shortcut that looks faster right now, but has to be redone properly later, is
+**slower overall** and loses. Only an explicit urgent constraint (an active
+outage, a hard external deadline, or immediate data-loss risk) justifies a
+temporary path, and both the exemption and its follow-up must be stated out loud.
+
+## 8. Systems that report their own state can be collaborated with
+
+Expose accurate, inspectable runtime state (installed-vs-source version parity,
+active locks, pre-action snapshot/undo receipts, registered capability counts,
+and setting origins) on surfaces a human or collaborator can read directly
+rather than guessing from memory. Keep structural vocabulary separate from
+private-content boundaries via neutral file suffixes (`.private.md`, `.local.md`,
+and external marker files) so normal technical identifiers never require brittle
+one-off exceptions.
+

@@ -17,10 +17,9 @@
  * UNCHANGED. Deleting it would look like a tidy-up and would silently destroy the
  * ability to leave a question open for hours.
  *
- * Property 2 was broken: the webview posted 'ready' as the LAST line of its
- * script, so a slow or throwing render meant the host never saw ready, the 30s
- * startup timer fired, and a panel that was about to work got disposed. The gate
- * asserts 'ready' is now posted before the render runs.
+ * Property 2 is provided by posting 'ready' immediately after registering the
+ * host message listener and before running the initial DOM render, so a slow or
+ * throwing render never prevents the 30s startup handshake from completing.
  *
  * Shape of the gate
  * -----------------
@@ -129,7 +128,7 @@ check('the startup timer is cleared the moment the panel reports ready', () => {
   );
 });
 
-// ── 3. 'ready' must precede the render (the actual regression) ──────────────────
+// ── 3. 'ready' must precede the initial render ─────────────────────────────────
 check("'ready' is posted AFTER the host listener and BEFORE the initial render", () => {
   const readyAt = ask.indexOf("vscode.postMessage({ type: 'ready' });");
   const listenerAt = ask.indexOf("window.addEventListener('message'");
@@ -144,10 +143,8 @@ check("'ready' is posted AFTER the host listener and BEFORE the initial render",
     ask.indexOf(bootstrap) !== renderAt,
     'expected TWO bootstrap calls (queueInit handler + render tail); the script shape changed'
   );
-  // DeepSeek Coding review, 2026-11-09: posting 'ready' before the listener was
-  // safe only by event-loop reasoning, and became UNSAFE if the script throws
-  // before addEventListener — queueInit would then be dispatched to a document
-  // with no listener and be lost. Ordering must be guaranteed, not argued.
+  // Registering the message listener before posting 'ready' guarantees queueInit
+  // cannot arrive before its listener is attached, even if later render code throws.
   assert.ok(
     readyAt > listenerAt,
     "'ready' is posted before the host listener is registered — a throw in between would lose queueInit"
@@ -192,7 +189,7 @@ check('a panel script crash is reported to the host', () => {
   );
 });
 
-// ── 5. Invariants born from the project owner's own words ───────────────────────
+// ── 5. Calm UX & clean session state invariants ────────────────────────────────
 check('no timing-pressure message was introduced', () => {
   // Only phrases that imply the USER is being too slow. Deliberately narrow:
   // "Please answer Question 3 of 5" is helpful validation when submitting with a
@@ -206,11 +203,11 @@ check('no timing-pressure message was introduced', () => {
   }
 });
 
-check('dead session state stays removed', () => {
+check('no unused session flags remain', () => {
   assert.strictEqual(
     count(ask, 'closingForSubmit'),
     0,
-    'closingForSubmit was written but never read; it should not come back'
+    'unused closingForSubmit flag should not be present'
   );
 });
 
@@ -219,6 +216,8 @@ check('CONTROL: the rich panel UI is still complete', () => {
   for (const marker of [
     'acquireVsCodeApi()',
     'id="queuePills"',
+    'id="cacheWarmthPill"',
+    'id="askFleetToggleBtn"',
     'id="answer"',
     'id="readyRow"',
     'id="answerBtn"',
@@ -226,10 +225,15 @@ check('CONTROL: the rich panel UI is still complete', () => {
     'multiSelect',
     'queueAppend',
     'queueInit',
+    'toggleFleetMode',
     "nonce-${nonce}",
   ]) {
     assert.ok(ask.includes(marker), `the Ask panel lost "${marker}"`);
   }
+  assert.ok(
+    ask.includes("writeStudioSetting(wsRoot, 'orchestrateMode.fleetEnabled'"),
+    'Harmony Ask Fleet toggle must route through writeStudioSetting for coupled Studio/Sidebar parity'
+  );
 });
 
 check('the fallback prompt is not focus-trappable by accident of wording', () => {
@@ -288,6 +292,25 @@ check('COMPILED: formatAskQuestionText surfaces mode + thought and persistHarmon
     const askMod = require(compiledPath);
     assert.strictEqual(typeof askMod.formatAskQuestionText, 'function', 'formatAskQuestionText not exported');
     assert.strictEqual(typeof askMod.persistHarmonyAskReceipt, 'function', 'persistHarmonyAskReceipt not exported');
+    assert.strictEqual(typeof askMod.renderAskHtml, 'function', 'renderAskHtml not exported');
+
+    const breakoutHtml = askMod.renderAskHtml(
+      [{
+        id: 'ask_breakout',
+        batchId: 'b1',
+        question: 'Should we emit </script><img src=x onerror=alert(1)> here?',
+        options: [{ label: '</script>Option' }],
+        multiline: false,
+        allowFreeform: true,
+        multiSelect: false,
+        readyCheckbox: false,
+        readyLabel: 'Ready',
+        placeholder: 'Type',
+      }],
+      'testnonce1234567890',
+      true
+    );
+    assert.strictEqual(count(breakoutHtml, '</script>'), 1, 'inline JSON must escape </script> so model text cannot break out of <script>');
 
     const formatted = askMod.formatAskQuestionText({
       header: 'Check-In',

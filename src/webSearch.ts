@@ -21,9 +21,13 @@ function textResult(text: string): vscode.LanguageModelToolResult {
 
 function formatOutcome(out: SearchOutcome): string {
     const lines: string[] = [];
-    lines.push(`# Web Search (${out.mode})`);
+    const typeSuffix = out.searchType && out.searchType !== 'text' ? ` · ${out.searchType}` : '';
+    lines.push(`# Web Search (${out.mode}${typeSuffix})`);
     lines.push('');
     lines.push(`- Query: ${out.query}`);
+    if (out.searchType && out.searchType !== 'text') {
+        lines.push(`- Search type: ${out.searchType}`);
+    }
     lines.push(`- Generated: ${out.generated}`);
     lines.push(`- Engines used: ${out.enginesUsed.length ? out.enginesUsed.join(', ') : '(none)'}`);
     if (out.enginesSkipped.length) {
@@ -85,9 +89,20 @@ function formatOutcome(out: SearchOutcome): string {
         lines.push(`### ${i + 1}. [${c.engine}] ${c.title ?? c.source}`);
         lines.push(`- source: ${c.source}`);
         lines.push(`- retrieved: ${c.retrieved}`);
+        if (c.published_at) lines.push(`- published: ${c.published_at}`);
+        if (c.site_name) lines.push(`- site_name: ${c.site_name}`);
+        if (typeof c.authority === 'number' && c.authority >= 0) lines.push(`- authority: ${c.authority}/4`);
+        if (typeof c.rerank_score === 'number') lines.push(`- rerank_score: ${c.rerank_score}`);
+        if (c.image) {
+            if (c.image.url) lines.push(`- image_url (7-day link): ${c.image.url}`);
+            if (c.image.thumbnail_url) lines.push(`- thumbnail_url (7-day link): ${c.image.thumbnail_url}`);
+            if (c.image.originurl) lines.push(`- image_origin_url: ${c.image.originurl}`);
+            if (c.image.image_alt) lines.push(`- image_alt: ${c.image.image_alt}`);
+        }
         lines.push(`- evidence_tier: ${c.evidence_tier}${c.evidence_tier === 'snippet' ? ' (LEAD — fetch with harmony_fetch_url before citing)' : ' (operative text — citable)'}`);
         lines.push('');
-        lines.push(`> ${c.verbatim.slice(0, 400) || '(no verbatim text)'}`);
+        const safeExcerpt = Array.from(c.verbatim || '').slice(0, 400).join('').replace(/\r?\n/g, '\n> ');
+        lines.push(`> ${safeExcerpt || '(no verbatim text)'}`);
         lines.push('');
     });
 
@@ -122,8 +137,11 @@ class WebSearchTool implements vscode.LanguageModelTool<WebSearchInput> {
     constructor(private readonly secrets: vscode.SecretStorage) {}
 
     async invoke(options: vscode.LanguageModelToolInvocationOptions<WebSearchInput>) {
+        const searchType = options.input.search_type ?? 'text';
         const query = options.input.query?.trim();
-        if (!query) return textResult('error: missing argument: query');
+        if (!query && searchType !== 'image_to_image') {
+            return textResult('error: missing argument: query');
+        }
 
         const host: SearchHost = {
             getConfig: <T,>(key: string, dflt?: T) => vscode.workspace.getConfiguration('harmony').get<T>(key) ?? dflt,
@@ -146,8 +164,12 @@ class WebSearchTool implements vscode.LanguageModelTool<WebSearchInput> {
     }
 
     async prepareInvocation(options: vscode.LanguageModelToolInvocationPrepareOptions<WebSearchInput>) {
-        const mode = options.input.mode === 'corroborate' ? 'corroborating across indexes' : 'searching';
-        return { invocationMessage: `Web ${mode}: ${options.input.query}` };
+        const searchType = options.input.search_type ?? 'text';
+        const mode = searchType !== 'text'
+            ? `image search (${searchType})`
+            : (options.input.mode === 'corroborate' ? 'corroborating across indexes' : 'searching');
+        const label = options.input.query?.trim() || options.input.image_path || options.input.image_url || '(image)';
+        return { invocationMessage: `Web ${mode}: ${label}` };
     }
 }
 

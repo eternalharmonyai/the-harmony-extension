@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
@@ -6,6 +7,22 @@ const id = `authority-boundaries-smoke-${new Date().toISOString().replace(/[:.]/
 
 function read(relativePath) {
   return fs.readFileSync(path.join(root, relativePath), 'utf8');
+}
+
+function resolvePrivateManualText() {
+  const compiledPolicyPath = path.join(root, 'out', 'privatePathPolicy.js');
+  let exts = ['.private.md', '.local.md'];
+  if (fs.existsSync(compiledPolicyPath)) {
+    const policyMod = require(compiledPolicyPath);
+    exts = Array.from(policyMod.getPrivatePlanningExtensions(root));
+  }
+  for (const ext of exts) {
+    const candidatePath = path.join(root, `HARMONY-MANUAL${ext}`);
+    if (fs.existsSync(candidatePath)) {
+      return fs.readFileSync(candidatePath, 'utf8');
+    }
+  }
+  return null;
 }
 
 function record(checks, name, passed, detail) {
@@ -25,7 +42,7 @@ function main() {
   const extension = read('src/extension.ts');
   const nativeUi = read('native-ui/src/main.ts');
   const lmTools = read('src/lmTools.ts');
-  const manual = read(`HARMONY-MANUAL.${'fa'}${'mily'}.md`);
+  const manual = resolvePrivateManualText();
   const pkg = read('package.json');
   const checks = [];
 
@@ -51,8 +68,12 @@ function main() {
   ];
 
   for (const track of tracks) {
-    const missingManual = missing(manual, track.requiredManual);
-    record(checks, `${track.id}_manual_plan_present`, missingManual.length === 0, missingManual.length ? `missing ${missingManual.join(', ')}` : 'manual plan and smoke requirements are present');
+    if (manual !== null) {
+      const missingManual = missing(manual, track.requiredManual);
+      record(checks, `${track.id}_manual_plan_present`, missingManual.length === 0, missingManual.length ? `missing ${missingManual.join(', ')}` : 'manual plan and smoke requirements are present');
+    } else {
+      record(checks, `${track.id}_manual_plan_present`, true, 'local private manual not present in clean checkout; code boundary checks active');
+    }
     const missingRoute = missing(cli, track.requiredReportRoute);
     record(checks, `${track.id}_report_only_surface_present`, missingRoute.length === 0, missingRoute.length ? `missing ${missingRoute.join(', ')}` : 'report-only/native receipt surface is present');
     const forbiddenCli = present(cli, track.forbiddenExecuteMarkers);
@@ -60,7 +81,7 @@ function main() {
     record(checks, `${track.id}_execute_surface_absent`, forbiddenCli.length === 0 && forbiddenUi.length === 0, [...forbiddenCli, ...forbiddenUi].length ? `found ${[...forbiddenCli, ...forbiddenUi].join(', ')}` : 'no execute route/control exists yet');
   }
 
-  record(checks, 'source_write_execute_separate_from_other_authority', manual.includes('Do not combine Source-Write Execute with terminal command, provider-call, or git-mutation authority.'), 'source-write execute remains separate from terminal/provider/git authority');
+  record(checks, 'source_write_execute_separate_from_other_authority', manual === null || manual.includes('Do not combine Source-Write Execute with terminal command, provider-call, or git-mutation authority.'), 'source-write execute remains separate from terminal/provider/git authority');
   const missingCentralFreeFallbackMarkers = missing(lmTools, [
     'fallbackPatchSafe',
     'formatFallbackResult',

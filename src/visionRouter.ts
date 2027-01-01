@@ -427,9 +427,9 @@ export async function describeImagesViaZhipu(
     }
 }
 
-// ── DeepSeek V4 Flash Vision (experimental) ──────────────────────
+// ── DeepSeek V4.1 Flash Vision (multimodal) ──────────────────────
 
-const DEEPSEEK_VISION_MODEL_DEFAULT = 'deepseek-v4-flash-vision-exp';
+const DEEPSEEK_VISION_MODEL_DEFAULT = 'deepseek-flash';
 const DEEPSEEK_VISION_ENDPOINT = 'https://api.deepseek.com/chat/completions';
 
 function deepseekVisionTierForModel(model: string): 'mid' | 'heavy' {

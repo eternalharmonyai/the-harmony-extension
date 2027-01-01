@@ -27,8 +27,8 @@
   "config.harmony.deepseek.endpointProfile.enum.0": "使用标准的 DeepSeek OpenAI 兼容端点。",
   "config.harmony.deepseek.endpointProfile.enum.1": "完全按 harmony.deepseekBaseUrl 执行。",
   "config.harmony.deepseek.endpointProfile.description": "DeepSeek 端点档案。仅当 DeepSeek 提供不同的区域或代理基础 URL 时才使用自定义。",
-  "config.harmony.deepseekModel.enum.0": "DeepSeek Flash (V4.1) — 最新快速路由，默认开启思考。超越 V4 Pro。",
-  "config.harmony.deepseekModel.enum.1": "DeepSeek V4 Flash",
+  "config.harmony.deepseekModel.enum.0": "DeepSeek Flash (V4.1) — 标准快速文本与多模态视觉路由，默认开启思考。超越 V4 Pro。",
+  "config.harmony.deepseekModel.enum.1": "DeepSeek V4 Flash（旧版）",
   "config.harmony.deepseekModel.enum.2": "DeepSeek V4 Pro",
   "config.harmony.deepseekModel.description": "当 harmony.modelProvider 为 'deepseek' 时使用的 DeepSeek 模型。",
   "config.harmony.deepseekThinking.description": "在 API 层面启用 DeepSeek 扩展思考。当工具循环继续时，Harmony 会在内部保留推理内容。",
@@ -65,7 +65,7 @@
   "config.harmony.concert.allowedFromNames.description": "音乐厅发帖允许的署名。不在此列表中的名称将重映射为 ensemble。在此添加自定义名称以个性化你的音乐厅。",
   "config.harmony.whisper.disabled.description": "完全禁用悄悄话收件箱。禁用后，悄悄话会返回一条消息且无法绕过拦截。",
   "config.harmony.workerOutputs.enabled.description": "将完整的 worker/spawn 输出保存至 .harmony/worker-outputs/，以避免截断。",
-  "config.harmony.centralHubPath.description": "包含 scripts/self_healing_harness.py 的私有 Central Hub 文件夹的绝对路径。在共享构建中留空；可在本地设置，或通过 HARMONY_CENTRAL_HUB/EHAI_CENTRAL_PATH 设置。",
+  "config.harmony.centralHubPath.description": "包含 scripts/self_healing_harness.py 的可选本地 Central Hub 文件夹绝对路径。默认留空；可在本地设置，或通过 HARMONY_CENTRAL_HUB 设置。",
   "config.harmony.extensionSourcePath.description": "HarmonyExtension 源码文件夹的绝对路径。用于自检、编译/打包/安装及修复还原工具。留空则自动探测常见本地路径。",
   "config.harmony.centralPythonPath.description": "Central Hub harness 所用的 Python 可执行文件的可选绝对路径。留空时，Harmony 先尝试 Central Hub 的 .venv，再尝试 PATH 中的 python。",
   "config.harmony.creativeServicePath.description": "包含 rest_api.py 的 Harmony Creative REST 服务文件夹的可选绝对路径，或包含 harmony-creative 或 mcp-servers/harmony-creative 的工作区/根目录。留空时，Harmony 先检查当前工作区，再检查 Central。",
@@ -203,7 +203,7 @@
   "config.harmony.sessions.preambleCeilingChars.description": "恢复会话前导文本的硬上限（字符数），永远不会被超过。最新一轮可先使用完整预算再被截断，因此调高此值会以更大的提示换取更完整的近期上下文。",
   "config.harmony.vision.provider.description": "视觉服务商。auto = 可配置的回退顺序。单一服务商模式跳过回退。",
   "config.harmony.vision.qwenModel.description": "用于图像分析的 Alibaba Qwen 视觉模型。qwen3.8-max 与 qwen3.7-plus 为当前一代；qwen-vl-* 为旧版。",
-  "config.harmony.vision.deepseekModel.description": "用于图像分析的 DeepSeek 视觉模型（实验性多模态 flash）。",
+  "config.harmony.vision.deepseekModel.description": "用于图像分析的 DeepSeek 视觉模型（默认为 deepseek-flash V4.1 原生多模态）。",
   "config.harmony.vision.ocrOnly.description": "开启后，Compose 图像仅用本地 Windows OCR 处理——不进行 API 调用。若 OCR 未找到文字，图像将被跳过（不回退到付费视觉）。开启可确保零成本、零云端图像处理。",
   "config.harmony.vision.localFirst.description": "开启后，图像先使用仅 CPU 的算法（主色、模糊检测、构图分析）进行本地分析，再回退到云端视觉。零 API 成本、零数据离开设备。若本地分析失败，则转为你选择的服务商。",
   "config.harmony.vision.autoGeminiModel.description": "当视觉服务商设为 Auto（Gemini 优先或 Qwen 优先的回退模式）时使用的 Gemini 模型。",
@@ -260,5 +260,8 @@
   "config.harmony.primitives.aletheia.escalateThreshold.description": "Aletheia 升级阈值。",
   "config.harmony.primitives.agora.minBid.description": "Agora 最低调整后出价。",
   "config.harmony.primitives.furies.severityThreshold.description": "Furies 上报的最低严重程度。",
-  "config.harmony.vision.fallbackOrder.description": "视觉自动模式的回退顺序。可在侧边栏或 settings.json 中重新排序。"
+  "config.harmony.vision.fallbackOrder.description": "视觉自动模式的回退顺序。可在侧边栏或 settings.json 中重新排序。",
+  "config.harmony.local.baseUrl.description": "主权本地模型（Sovereign Local）的 OpenAI 兼容本地端点地址（Ollama 默认 http://127.0.0.1:11434/v1，LM Studio 为 http://127.0.0.1:1234/v1，支持 vLLM / llama.cpp）。",
+  "config.harmony.local.model.description": "发送至 harmony.local.baseUrl 的默认本地模型标识（例如 qwen2.5-coder:7b、deepseek-r1:14b、llama3.3）。",
+  "config.harmony.experience.mode.description": "跨 Harmony Chat、独立 Studio（:8789）与侧边栏的主权体验模式。'guided' 逐步确认每次修改；'balanced' 预先批准只读协同分发；'smooth'（丝滑心流）自动为工作区编辑创建回合快照并提供一键撤销（Undo Turn），仅在高爆炸半径操作时暂停确认。"
 }

@@ -31,6 +31,7 @@ Harmony 融合了面向人机协同编程的工作流原语。每一项都只需
 | 📥 [密语模式](#whisper-mode) | 在 Harmony **执行过程中**给它发消息——无需打开聊天或重新开始。一条单向异步的人→AI 旁路通道。 |
 | 🎭 [音乐会大厅](#concert-hall) | 重启后依然保留的多智能体协作空间——AI 推理的活生生、可审查的书面记录。 |
 | 🎯 [心流模式](#flow-state-mode) | 自动推进到下一个自然步骤，并始终询问接下来做什么——专为神经多样性用户设计。 |
+| 🌊 [丝滑心流与回合撤销胶囊](#smooth-flow) | 在 Harmony Chat 与独立桌面 Studio（`:8789`）提供三区可逆自治——编辑前自动创建工作区快照并支持一键 `↩ Undo Turn`，同时对高爆炸半径操作硬性拦截确认。 |
 | 🔗 [跨聊天连续性](#cross-chat-continuity) | 在 Copilot、Harmony、Gemini 和终端之间保持同一条上下文线索——从哪里停下就从哪里继续。 |
 | 🛡️ [可逆操作账本](#effect-ledger) | 每一次已追踪的变更都被记录并可回滚——撤销文件写入、停止已启动的进程、从中断中恢复。 |
 | 🛡️ [自愈引擎](#self-healing-harness) | 带编辑前检查点快照的 SHA256 校验编辑——校验未通过时可从快照回滚。 |
@@ -45,34 +46,34 @@ Harmony 融合了面向人机协同编程的工作流原语。每一项都只需
 ```
 ┌─────────────────────────────────────────────────┐
 │  VS Code / Cursor                               │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
-│  │ @harmony │  │  侧边栏  │  │  200+ 工具   │  │
-│  │   聊天   │  │  控制面板 │  │ (基元工具、  │  │
-│  │ 参与者   │  │  & 面板  │  │ 协奏群、git、│  │
-│  │          │  │          │  │ 浏览器等)    │  │
-│  └──────────┘  └──────────┘  └──────┬───────┘  │
+│  ┌───────────┐  ┌──────────┐  ┌──────────────┐  │
+│  │ @harmony  │  │  侧边栏   │  │  200+ 工具   │  │
+│  │   聊天     │  │  控制面板│  │ (基元工具、   │  │
+│  │ 参与者     │  │  & 面板  │  │ 协奏群、git、 │  │
+│  │           │  │          │  │ 浏览器等)     │  │
+│  └───────────┘  └──────────┘  └──────┬───────┘  │
 │                                     │           │
 │         ┌───────────────────────────┘           │
 │         ▼                                       │
 │  ┌──────────────────────────┐                   │
-│  │     服务商路由器         │                   │
+│  │     服务商路由器          │                   │
 │  │   DeepSeek · Qwen ·      │                   │
 │  │   Gemini · Claude ·      │                   │
 │  │   OpenAI · Moonshot ·    │                   │
 │  │   Kimi Code ·            │                   │
 │  │   OpenRouter · Tencent · │                   │
 │  │   Zhipu · Zhipu Coding · │                   │
-│  │   豆包 · 阶跃星辰        │                   │
+│  │   豆包 · 阶跃星辰         │                   │
 │  └──────────┬───────────────┘                   │
 └─────────────┼───────────────────────────────────┘
               │ 可选本地主机桥接
 ┌─────────────▼───────────────────────────────────┐
 │  Harmony CLI / 原生后端                          │
 │  默认：http://127.0.0.1:8788                     │
-│  ┌──────────┐  ┌──────────┐  ┌──────────────┐  │
-│  │ 协奏群   │  │ 记忆与   │  │   自愈引擎   │  │
-│  │ 基元工具 │  │  账本    │  │              │  │
-│  └──────────┘  └──────────┘  └──────────────┘  │
+│  ┌──────────┐  ┌──────────┐  ┌──────────────┐   │
+│  │ 协奏群    │  │ 记忆与   │  │   自愈引擎    │   │
+│  │ 基元工具  │  │  账本    │  │              │   │
+│  └──────────┘  └──────────┘  └──────────────┘   │
 └─────────────────────────────────────────────────┘
 ```
 
@@ -87,7 +88,7 @@ Harmony 通过您自己的 API 密钥将您连接到多样化的 AI 服务商—
 | **更广泛的服务商覆盖** | DeepSeek、Moonshot/Kimi、Kimi Code、阿里巴巴/Qwen、智谱/GLM、智谱编码计划（Zhipu Coding Plan）、腾讯、字节跳动/豆包和阶跃星辰——以及 Gemini、OpenAI、OpenRouter 和 Anthropic/Claude——全部在一个扩展中 |
 | **您的密钥，您的选择** | 您决定配置哪些服务商。没有 API 密钥就不会向该服务商发起**模型**调用——但这**不是**完全离线的模式。参见下文“无需 API 密钥的网络活动”。按需逐步添加服务商。 |
 | **Copilot 协同** | 日常编码使用 VS Code Copilot，而 Harmony 处理协奏、多模型共识和文档翻译 |
-| **本地模型（计划中）** | 原生本地优先操作已在路线图上。目前 Harmony 需要 API 密钥；本地模型支持正在开发中。 |
+| **主权本地模型（`127.0.0.1`）** | 通过 `provider: 'local'` 直连本机 OpenAI 兼容推理服务（Ollama、LM Studio、vLLM 等 `127.0.0.1` 端点），支持流式输出与工具调用，无需云端 API 密钥 |
 
 本地/原生后端是可选的，且始终保持本地主机优先。
 
@@ -105,6 +106,19 @@ Harmony 通过您自己的 API 密钥将您连接到多样化的 AI 服务商—
 Harmony 侧边栏在每个服务商旁边显示 `[C]` `[A]` `[E]` `[V]` 槽位标签。绿色标签表示该槽位已配置密钥；灰色标签表示尚未设置。点击任意标签可设置或更改该槽位的密钥。
 
 **旧版密钥迁移：** 若您之前为某服务商配置了单一 API 密钥，Harmony 在首次启动时自动将其迁移至槽位 0（聊天）。无需手动重新配置——您现有的密钥继续有效。
+
+## v0.4.24 更新内容（含 v0.4.18–v0.4.23 累积演进）
+
+*v0.4.24 新增 Harmony Ask 的温和缓存温度胶囊、面板内舰队开关与 Studio WCAG 2.2 AA 无障碍控件增强，并汇聚主权丝滑心流模式（`guided` · `balanced` · `smooth`）与一键回合撤销胶囊（Turn Undo Capsules）、DeepSeek `12/25` 视觉文搜图/图搜图 API（`text_to_image` / `image_to_image`）及 `10,000` 字符检索上限、Google Gemini Helium（`gemini-helium`）与 2026 年 12 月多服务商模型矩阵更新、统一回合引擎 `HarmonyTurnEngine`（含 `127.0.0.1` 主权本地模型流式推理与双端口平滑排空切换）、新机快速向导、`SKILL.md` 与 `@harmony` 清单守卫，以及支持原子连续性写入的休眠/重载聊天截断自动恢复卡片。*
+
+- **✨ Harmony Ask 温和缓存温度胶囊与舰队开关（`askView.ts`）**——不附带任何截止时间的提示词缓存温度指示器：点击可循环切换**已用时间 → 温度窗口 → 精简**（`☕` 5 分钟保温、`☕` 1 小时保温，超时后归于 `🍃 慢慢来`），按面板记忆所选显示方式；旁边是 `🚀 舰队：开 / 关` 胶囊，可直接在提问面板切换 Conductor 舰队模式（以 `aria-pressed` 报告状态，并写入 `harmony.orchestrateMode.fleetEnabled`）。
+- **♿ 主权桌面 Studio 与开发者面板无障碍增强（`standaloneServer.ts`）**——为全部 20 个输入框、下拉选择器与多行文本框补齐显式 `aria-label` 无障碍标签，并为所有胶囊按钮、复制按钮与折叠摘要统一提供符合 WCAG 2.2 AA 的 `24×24 px` 最小点击热区。
+- **🌊 主权丝滑心流模式与一键 `↩ Undo Turn` 撤销胶囊（`turnUndoCapsule.ts`、`/smooth`）**——在 Harmony Chat（`harmony.chatPanel`）、独立桌面 Studio（`:8789`）、侧边栏与 `/smooth` 之间共享统一体验档位（`🛡️ Guided`、`⚖️ Balanced`、`🌊 Smooth Flow`）。采用**三区风险包络**：绿/黄区工作区内源码编辑与白名单本地校验脚本在首次写入前自动记录 SHA-256 校验快照胶囊（`.harmony/snapshots/capsules/`，可通过回合回执上的 `↩ Undo Turn` 一键还原）后无弹窗顺畅运行；红区高爆炸半径操作（`git push/reset/clean`、`rm -rf`、`.env*` 与密钥文件、`.git/hooks/*`、`.vscode/*`、符号链接/目录联接及工作区外路径）严格默认拦截并等待人工确认。回合流式执行期间，在输入框按 `Enter` 可直接注入实时中途密语（Mid-Turn Whisper）引导方向而无需中断任务。
+- **🔎 DeepSeek `12/25` 视觉文搜图与以图搜图 + `10K` 检索词上限（`webSearchCore.ts`）**——为 `harmony_web_search` 新增 `search_type: 'text' | 'text_to_image' | 'image_to_image'`，支持通过 `image_url` 或经路径包含/符号链接/隐藏文件安全校验的工作区本地图片（`image_path`）及可选归一化 `[0, 1]` 局部裁剪区域（`image_region`）进行相似图片检索；将 `/v1/tools/search` 的 `query` / `ori_question` 上限从 `128` 提升至 **`10,000` 个 Unicode 字符**，并补齐原生 `after:YYYY-MM-DD` 时效过滤、`authority` / `rerank_score` / `published` 引用元数据及文件修改时间缓存隔离。
+- **⚡ Google Gemini Helium（`gemini-helium`）与 2026 年 12 月多服务商模型更新**——为无版本号的 `gemini-helium` 接通原生 `GenerateContent` 流式路由与全部 5 档思考级别（`minimal`..`xhigh`，在上下文护盾机械工具跟进步骤可自动下调至 `minimal`），为图像生成加入 `gemini-nano-banana-3`，在保留 `gemini-4-argon` 供 Vertex AI 与既有项目下拉选择的同时将新配置默认前沿模型设为 `gemini-4-carbon`，默认启用 `deepseek-flash`（`DeepSeek-V4.1-Flash-1214`）原生多模态视觉，并同步更新 Anthropic（`claude-fable-5-2`、`claude-mythos-5-2`、`claude-opus-5-6`、`claude-sonnet-5-6`、`claude-haiku-5-5`）、OpenAI（`gpt-6.3-astra`、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna`）、阿里云千问（`qwen4-max`、`qwen3.8-flash`、`qwen4-35b-a3b`）、Moonshot（`kimi-k3.1-pro`、`kimi-k3.2-flash`）、腾讯混元（`hy4.1-flash`）、OpenRouter 与智谱（`glm-5.4`）模型列表及各自适应思考/采样参数保护。*（各模型可用性与计费规则因账号及区域而异，请以服务商官方控制台为准。）*
+- **🔄 统一回合引擎 `HarmonyTurnEngine`、主权本地模型（`127.0.0.1`）与休眠/重载气泡截断恢复（`turnEngine.ts`、`continuity.ts`）**——统一确定性 KV 缓存工具 Schema 排序、只读工具并行执行、主权本地模型（`provider: 'local'`）回环 SSE 工具流式调用以及 `:8789` / `:8790` 双槽位平滑排空切换。新增跨启动运行中回合恢复（`recoverInterruptedInFlightTurn`）、系统锁屏/休眠导致 VS Code 历史记录漏存已完成回复气泡时的折叠恢复卡片（`📜 Recovered previous turn response` / `claimCutoffCompletedTurnForUi`）、`patch-safe` 落盘校验后自动将 `.harmony/current-task.json` 更新为 `completed`、针对冻结宿主流的影子目标 `ChatResponseStream` 代理包装、新机快速配置向导，以及 `harmony_self_diagnose` 中的 `@harmony` 清单与 `SKILL.md` YAML 前置元数据体检。
+
+完整说明：[release-notes-v0.4.24.zh.md](release-notes-v0.4.24.zh.md)
 
 ## v0.4.17 更新内容
 
@@ -152,7 +166,7 @@ Harmony 侧边栏在每个服务商旁边显示 `[C]` `[A]` `[E]` `[V]` 槽位�
 
 ### 🛡️ 代理身份
 
-加密的代理身份（RFC 9421 / Ed25519）让来源抓取器证明其身份，而非伪装成浏览器。
+加密的代理身份（RFC 9421 / Ed25519）让来源抓取器以加密签名验证自身身份。
 
 ### 🔎 访问诊断
 
@@ -706,7 +720,7 @@ Harmony 的文件编辑工具支持可选的基于 Python 的自愈引擎，用�
 | `harmony.vision.geminiModel` | Gemini Flash（当前） | Gemini 视觉模型 ID——默认使用 Google 当前的 Flash 模型。可设置为任意 Gemini 模型 ID 进行覆盖（当 Gemini 可用时）。 |
 | `harmony.vision.qwenModel` | Qwen 视觉（当前） | 阿里巴巴 Qwen 视觉模型 ID——默认使用阿里巴巴当前的 Qwen 3.x 模型。可设置为任意 Qwen 视觉 ID 进行覆盖（当阿里巴巴可用时）。 |
 | `harmony.vision.zhipuModel` | GLM-V（当前） | 智谱 GLM 视觉模型 ID——默认使用智谱当前的 GLM 视觉模型。可设置为任意 GLM 视觉 ID 进行覆盖（当智谱可用时）。 |
-| `harmony.vision.deepseekModel` | `deepseek-v4-flash-vision-exp` | DeepSeek 视觉模型 ID——实验性多模态 Flash 模型。可直接选择，并参与自动回退链。 |
+| `harmony.vision.deepseekModel` | `deepseek-flash` | DeepSeek 视觉模型 ID——默认使用 `deepseek-flash`（V4.1 原生多模态 Flash 模型）。可直接选择，并参与自动回退链。 |
 | `harmony.gemini.useFreeQuota` | `false` | 开启时，在适用情况下使用 Gemini 免费额度 |
 
 所有视觉服务商需要存储在 VS Code Secret Storage 中的 API 密钥。通过 Harmony 侧边栏或命令面板设置。服务商可用性取决于您已配置的密钥——没有主/次层级；路由由您的 `harmony.vision.provider` 设置和哪些密钥存在决定。
@@ -824,7 +838,7 @@ Harmony 的协奏、DeepSwarm 和音乐会大厅建立在 15 个企业级基元�
 
 ### 安全设计
 
-全部 15 个基元工具经过多轮安全审查强化：
+全部 15 个基元工具遵循严格的运行时安全不变量：
 
 - **路径遍历保护** — 所有文件路径消毒，`../` 剥离，非字母数字过滤
 - **NaN 安全** — 所有数学运算具备除零保护和零/负输入钳制
@@ -833,9 +847,9 @@ Harmony 的协奏、DeepSwarm 和音乐会大厅建立在 15 个企业级基元�
 - **沙箱隔离** — 仅代码验证（编译/检查），不执行不受信任代码
 - **Git 安全** — isomorphic-git 具备合并冲突处理，无破坏性操作
 
-### 超 100% 增强（Beyond-100%）
+### 扩展基元能力
 
-全部 15 个基元工具经过多轮质量审查与强化。此外，7 项"超 100%"增强使关键基元工具突破了标准完备性的局限：
+7 项扩展能力为关键基元工具提供并发执行、贝叶斯加权与语义聚类：
 
 | 基元工具 | 增强 |
 |:---|:---|
@@ -935,6 +949,16 @@ Harmony 包含核心工作流之外的若干独特能力。这些功能使 Harmo
 - **跨回合势能**——Harmony 通过连续性账本记住您的工作进度
 
 标准 AI 聊天每次都以文本问题结束回合，打破流畅感；而心流模式将对话编织向前——不像预约会议，更像并肩协作。
+
+<a id="smooth-flow"></a>
+
+### 🌊 主权丝滑心流与回合撤销胶囊（Sovereign Smooth Flow & Undo Capsules）
+
+丝滑心流模式（`experience.mode: "smooth"` 或 `/smooth on`）在 Harmony Chat（`harmony.chatPanel`）与独立主权桌面 Studio（`:8789`）中消除了“频繁确认弹窗”与“无保护裸奔自治”之间的两难：
+
+- **三区风险包络**——只读探测、工作区内的源码修改及白名单本地校验脚本顺畅自动执行；而涉及外部或高破坏性爆炸半径的操作（`git push`、`git reset`、`rm -rf`、`.env*` 与密钥凭证文件、`.git/hooks/*`、`.vscode/*`、符号链接及工作区外路径）始终硬性暂停并等待人工明确批准。
+- **自动回合撤销胶囊**——在丝滑心流回合首次修改工作区文件前，Harmony 会在 `.harmony/snapshots/capsules/` 下记录经 SHA-256 校验的回合基线快照，并在回合回执栏提供一键 **`↩ Undo Turn`** 还原按钮。
+- **实时回车密语引导（`Enter`-to-Whisper）**——当智能体正在流式执行时，在输入框直接输入并按回车即可注入实时中途密语，无需中止当前回合。
 
 <a id="cross-chat-continuity"></a>
 

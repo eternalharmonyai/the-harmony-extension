@@ -243,6 +243,51 @@ check('keep-newest constant is 8 (window width)', COMPACTION_KEEP_NEWEST_MESSAGE
     ]);
     check('gemini history converter: degrades orphaned tool result to text instead of invalid functionResponse',
         orphanHistory.contents.every((c) => c.parts.every((p) => !p.functionResponse)));
+
+    // Gemini Helium (Dec 2026 GA) + Dec 2026 model refresh verification
+    const {
+        normalizeGeminiModelId,
+        classifyGeminiThinking,
+        shouldUseGeminiNative,
+        resolveEffectiveGeminiThinkingLevel,
+    } = require('../out/geminiNativeStreaming');
+    const { PROVIDER_DEFAULTS } = require('../out/providers');
+    const { buildAliasMap } = require('../out/providerModels');
+
+    check('gemini-helium: normalizeGeminiModelId maps models/gemini-4-helium & helium -> gemini-helium',
+        normalizeGeminiModelId('models/gemini-4-helium') === 'gemini-helium'
+        && normalizeGeminiModelId('helium') === 'gemini-helium'
+        && normalizeGeminiModelId('gemini-helium') === 'gemini-helium');
+    check('gemini-helium: unversioned gemini-helium classifies as level thinking & routes native',
+        classifyGeminiThinking('gemini-helium') === 'level'
+        && shouldUseGeminiNative('gemini-helium', 'auto') === true);
+    check('gemini-helium: supports minimal and xhigh thinking natively + Cost Shield steps down to minimal',
+        resolveEffectiveGeminiThinkingLevel('gemini-helium', 'minimal', false) === 'minimal'
+        && resolveEffectiveGeminiThinkingLevel('gemini-helium', 'xhigh', false) === 'xhigh'
+        && resolveEffectiveGeminiThinkingLevel('gemini-helium', 'high', true) === 'minimal');
+    check('gemini-4-carbon: still clamps minimal -> low and xhigh -> high to prevent HTTP 400',
+        resolveEffectiveGeminiThinkingLevel('gemini-4-carbon', 'minimal', false) === 'low'
+        && resolveEffectiveGeminiThinkingLevel('gemini-4-carbon', 'xhigh', false) === 'high');
+    check('gemini-helium: endpoint resolver canonicalizes gemini-4-helium -> gemini-helium',
+        resolveGeminiGenerateContentRequest('gemini-4-helium', 'AIzaSyTestKey', 'streamGenerateContent', true).url
+            .includes('/models/gemini-helium:streamGenerateContent?alt=sse'));
+    const aliases = buildAliasMap();
+    check('dec-2026 defaults: Carbon replaces deprecated Argon; Helium, Claude 5.2/5.6, GPT-6.3/6.2, Qwen4, Kimi K3.1, GLM-5.4 wired',
+        PROVIDER_DEFAULTS.gemini.premium === 'gemini-4-carbon'
+        && PROVIDER_DEFAULTS.gemini.coding === 'gemini-helium'
+        && PROVIDER_DEFAULTS.claude.premium === 'claude-fable-5-2'
+        && PROVIDER_DEFAULTS.claude.coding === 'claude-opus-5-6'
+        && PROVIDER_DEFAULTS.openai.premium === 'gpt-6.3-astra'
+        && PROVIDER_DEFAULTS.openai.coding === 'gpt-6.2-sol'
+        && PROVIDER_DEFAULTS.alibaba.heavy === 'qwen4-max'
+        && PROVIDER_DEFAULTS.moonshot.coding === 'kimi-k3.1-pro'
+        && PROVIDER_DEFAULTS.zhipu.coding === 'glm-5.4'
+        && aliases['helium'].model === 'gemini-helium'
+        && aliases['gemini-4'].model === 'gemini-4-carbon');
+    const heliumUncached = estimateCost('gemini', 'gemini-helium', 100000, 2000);
+    const heliumCached = estimateCost('gemini', 'gemini-helium', 100000, 2000, 80000);
+    check('cost-shield accounting: Gemini Helium uses fast/workhorse pricing + 75% cache discount',
+        Math.abs(heliumUncached - 0.0081) < 1e-6 && Math.abs(heliumCached - 0.0036) < 1e-6);
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

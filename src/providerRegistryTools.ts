@@ -95,7 +95,7 @@ const PROVIDER_REGISTRY: ProviderRegistryEntry[] = [
         capabilities: {
             chat: 'yes',
             toolCalling: 'OpenAI-compatible; model dependent',
-            vision: 'not assumed in Harmony registry',
+            vision: 'yes on deepseek-flash (V4.1 multimodal); not supported on deepseek-v4-pro',
             image: 'no primary Harmony image route',
             search: 'external tools required',
             context: 'model dependent; verify against current docs'

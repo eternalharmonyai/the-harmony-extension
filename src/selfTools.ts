@@ -1,10 +1,12 @@
 import * as vscode from 'vscode';
 import { clipResult } from './toolResultCap';
 import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import * as cp from 'child_process';
 import { summarize as summarizeUsage, totalCalls, totalTokens } from './costTracker';
 import { hubFetch } from './hubClient';
+import { validateChatParticipantsManifest, validateSkillFrontmatter } from './chatParticipantManifestGuard';
 
 function clip(text: string): string {
     return clipResult(text);
@@ -335,6 +337,68 @@ class SelfDiagnoseTool implements vscode.LanguageModelTool<Record<string, never>
             diagnostics.push({ level: 'warn', message: 'Installed extension version differs from source package.json.', details: { installedVersion, sourceVersion } });
         } else {
             diagnostics.push({ level: 'ok', message: `Installed and source versions match (${installedVersion}).` });
+        }
+
+        const installedParticipantCheck = validateChatParticipantsManifest(
+            (this.context.extension.packageJSON ?? {}) as Record<string, unknown>
+        );
+        const sourceParticipantCheck = validateChatParticipantsManifest(source.packageJson);
+        if (!installedParticipantCheck.ok || !sourceParticipantCheck.ok) {
+            diagnostics.push({
+                level: 'error',
+                message: '@harmony chatParticipants manifest violation detected (prevents blue @harmony pill in VS Code Native Chat).',
+                details: {
+                    installedIssues: installedParticipantCheck.issues,
+                    sourceIssues: sourceParticipantCheck.issues,
+                },
+            });
+        } else {
+            diagnostics.push({
+                level: 'ok',
+                message: '@harmony (harmony.chat) manifest is valid across installed and source package.json (auto-registered across agent, ask, and edit modes).',
+            });
+        }
+
+        // Validate SKILL.md YAML frontmatter across workspace skills and user ~/.agents/skills/harmony-*
+        const skillIssues: string[] = [];
+        let checkedSkills = 0;
+        const skillCandidateRoots: Array<{ dir: string; prefix: string; harmonyOnly: boolean }> = [
+            { dir: path.join(os.homedir(), '.agents', 'skills'), prefix: '~/.agents/skills', harmonyOnly: true },
+        ];
+        const wsRoot = workspaceRoot();
+        if (wsRoot) {
+            skillCandidateRoots.push(
+                { dir: path.join(wsRoot, '.github', 'skills'), prefix: '.github/skills', harmonyOnly: false },
+                { dir: path.join(wsRoot, '.harmony', 'skills'), prefix: '.harmony/skills', harmonyOnly: false },
+            );
+        }
+        for (const rootEntry of skillCandidateRoots) {
+            const entries = await fs.readdir(rootEntry.dir, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+                if (!entry.isDirectory()) continue;
+                if (rootEntry.harmonyOnly && !entry.name.toLowerCase().startsWith('harmony')) continue;
+                const skillFile = path.join(rootEntry.dir, entry.name, 'SKILL.md');
+                if (!(await pathExists(skillFile))) continue;
+                checkedSkills += 1;
+                const label = `${rootEntry.prefix}/${entry.name}/SKILL.md`;
+                const raw = await fs.readFile(skillFile, 'utf8').catch(() => '');
+                const res = validateSkillFrontmatter(raw, label);
+                if (!res.ok) {
+                    skillIssues.push(...res.issues);
+                }
+            }
+        }
+        if (skillIssues.length > 0) {
+            diagnostics.push({
+                level: 'error',
+                message: 'One or more SKILL.md files failed YAML frontmatter validation (causes "A customization failed to load" in VS Code).',
+                details: { checkedSkills, issues: skillIssues },
+            });
+        } else if (checkedSkills > 0) {
+            diagnostics.push({
+                level: 'ok',
+                message: `All ${checkedSkills} Harmony/workspace SKILL.md frontmatter files passed YAML validation.`,
+            });
         }
 
         const health = await fetchHubJson('/ext/v1/health');

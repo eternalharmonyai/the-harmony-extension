@@ -52,6 +52,9 @@ export interface StandaloneToolDescriptor {
 export interface StandaloneServerOptions {
     workspaceRoot?: string;
     port?: number;
+    alternatePort?: number;
+    buildIdOverride?: string;
+    disableRoundRobinSwap?: boolean;
     openAppWindow?: boolean;
     requireTokenForExternal?: boolean;
     preferTauriControlWindow?: boolean;
@@ -63,7 +66,11 @@ export interface StandaloneServerHandle {
     workspaceRoot: string;
     token: string;
     toolCount: number;
+    buildId?: string;
     reused?: boolean;
+    drainedPreviousPort?: number;
+    getActiveTurnCount?: () => number;
+    isDraining?: () => boolean;
     server: http.Server;
     close(): Promise<void>;
 }
@@ -800,9 +807,12 @@ export async function runStandaloneAgentChatTurn(options: {
     modelOverride?: string;
     prismId?: string;
     gemId?: string;
-    history?: Array<{ role: 'user' | 'assistant' | 'tool'; content: string }>;
+    history?: Array<{ role: 'user' | 'assistant' | 'tool'; content: string; tag?: string }>;
     maxToolSteps?: number;
     maxTokens?: number;
+    requireWriteConfirmation?: boolean;
+    planOnlyMode?: boolean;
+    enableInFlightCheckpoint?: boolean;
     extensionContext?: any;
     cancellationToken?: {
         readonly isCancellationRequested: boolean;
@@ -813,6 +823,7 @@ export async function runStandaloneAgentChatTurn(options: {
     onToolStep?: (step: { step: number; tool: string; input: Record<string, unknown>; ok: boolean; durationMs?: number; resultPreview: string }) => void;
     onWhisper?: (whispers: Array<{ id: string; body: string; createdAt: number }>) => void;
     onAskQuestion?: (ask: StudioPendingAskQuestion) => void;
+    modelStreamAdapter?: import('../core/turnEngine').TurnEngineOptions['modelStreamAdapter'];
 }): Promise<{
     ok: boolean;
     cancelled?: boolean;
@@ -821,8 +832,11 @@ export async function runStandaloneAgentChatTurn(options: {
     reply: string;
     provider: string;
     tier: string;
+    model?: string;
     toolTrace: Array<{ step?: number; tool: string; input: Record<string, unknown>; ok: boolean; durationMs?: number; resultPreview: string }>;
     whispersDelivered?: Array<{ id: string; body: string; createdAt: number }>;
+    deduplicatedReads?: number;
+    smoothFlowReceipt?: import('../core/turnUndoCapsule').SmoothFlowTurnReceipt;
 }> {
     const workspaceRoot = path.resolve(options.workspaceRoot);
     const inRealVscode = isRunningInRealVscodeHost();
@@ -836,13 +850,14 @@ export async function runStandaloneAgentChatTurn(options: {
     const localAgentMod = require('../localAgent') as typeof import('../localAgent');
     const toolExecMod = require('../toolExecutor') as typeof import('../toolExecutor');
     const whisperMod = require('../whisperInbox') as typeof import('../whisperInbox');
+    const turnEngineMod = require('../core/turnEngine') as typeof import('../core/turnEngine');
 
     if (!inRealVscode) {
         localAgentMod.setCollabSecrets(ctx.secrets);
         toolExecMod.initSecrets(ctx.secrets);
     }
 
-    const provider = (options.provider || process.env.HARMONY_PROVIDER || 'deepseek') as any;
+    const provider = String(options.provider || process.env.HARMONY_PROVIDER || 'deepseek').trim();
     const tier = options.tier || 'coding';
     const modelOverride = options.modelOverride?.trim() || undefined;
     let activeGemBlock = '';
@@ -858,317 +873,86 @@ export async function runStandaloneAgentChatTurn(options: {
             }
         } catch { /* ignore */ }
     }
-    if (inRealVscode) {
-        const effectiveModel = modelOverride || providersMod.modelFor(provider, tier);
-        const allowed = await providersMod.confirmPremiumModel(provider, tier, effectiveModel, 'standalone chat turn');
+    if (inRealVscode && provider !== 'local') {
+        const effectiveModel = modelOverride || providersMod.modelFor(provider as any, tier);
+        const allowed = await providersMod.confirmPremiumModel(provider as any, tier, effectiveModel, 'standalone chat turn');
         if (!allowed) {
             return {
                 ok: false,
                 reply: `Canceled: premium/heavy model call (${provider}/${effectiveModel}) was not approved.`,
-                provider: String(provider),
+                provider,
                 tier,
                 toolTrace: [],
                 whispersDelivered: [],
             };
         }
     }
-    const history = [...(options.history ?? [])];
-    const maxSteps = Math.min(Math.max(options.maxToolSteps ?? 25, 1), 40);
-    const stepMaxTokens = Math.max(512, options.maxTokens ?? DEFAULT_STANDALONE_MAX_OUTPUT_TOKENS);
-    const toolTrace: Array<{ step?: number; tool: string; input: Record<string, unknown>; ok: boolean; durationMs?: number; resultPreview: string }> = [];
-    const whispersDelivered: Array<{ id: string; body: string; createdAt: number }> = [];
-    let latestVisibleDraft = '';
 
-    const isCancelled = () => Boolean(options.cancellationToken?.isCancellationRequested);
-    const emitDeltaSafe = (payload: { text: string; step: number; reset?: boolean }) => {
-        if (payload.reset) latestVisibleDraft = '';
-        if (payload.text) latestVisibleDraft += payload.text;
-        if (options.onDelta) {
-            try { options.onDelta(payload); } catch { /* ignore */ }
-        }
-    };
-    const emitStatusSafe = (payload: { step: number; maxSteps: number; phase: 'thinking' | 'tool_running' | 'synthesizing'; tool?: string }) => {
-        if (options.onStepStatus) {
-            try { options.onStepStatus(payload); } catch { /* ignore */ }
-        }
-    };
+    const catalog = loadStandaloneToolCatalog(workspaceRoot).map(t => ({
+        name: t.name,
+        description: t.description,
+        inputSchema: t.inputSchema,
+    }));
+    const studioSettings = readStudioSettingValues(workspaceRoot);
 
-    let currentUserMsg: string | null = options.message;
-    let lastToolResult: import('../toolExecutor').ToolResult | null = null;
-
-    const drainLiveWhispers = async (stepIdx: number): Promise<void> => {
-        try {
+    const engineResult = await turnEngineMod.runHarmonyTurnEngine({
+        workspaceRoot,
+        message: options.message,
+        provider,
+        tier,
+        modelOverride,
+        prismId: options.prismId,
+        gemId: options.gemId,
+        activePrismBlock: activeGemBlock,
+        history: options.history,
+        maxToolSteps: options.maxToolSteps,
+        maxTokens: options.maxTokens ?? DEFAULT_STANDALONE_MAX_OUTPUT_TOKENS,
+        secrets: ctx.secrets,
+        toolsCatalog: catalog,
+        executeToolFn: (call) => toolExecMod.executeTool(call),
+        readUnreadWhispersFn: async () => {
             const unread = await whisperMod.readUnread();
-            if (!unread || unread.length === 0) return;
+            return (unread ?? []).map(w => ({ id: w.id, body: w.body, createdAt: w.createdAt }));
+        },
+        markWhispersReadFn: async () => {
             await whisperMod.markAllRead();
-            const items = unread.map(w => ({ id: w.id, body: w.body, createdAt: w.createdAt }));
-            whispersDelivered.push(...items);
-            if (options.onWhisper) {
-                try { options.onWhisper(items); } catch { /* ignore */ }
-            }
-            const formatted = whisperMod.formatWhispersForPrompt(unread);
-            if (stepIdx === 0 && currentUserMsg) {
-                currentUserMsg = `${formatted}\n\n${currentUserMsg}`;
-            } else {
-                history.push({ role: 'user', content: formatted });
-            }
-        } catch {
-            // Whisper drain is best-effort
-        }
-    };
-
-    for (let stepIdx = 0; stepIdx < maxSteps; stepIdx++) {
-        if (isCancelled()) {
-            return {
-                ok: false,
-                cancelled: true,
-                reply: latestVisibleDraft.trim() || '⏹ Stopped by user.',
-                provider: String(provider),
-                tier,
-                toolTrace,
-                whispersDelivered,
-            };
-        }
-        await drainLiveWhispers(stepIdx);
-        emitStatusSafe({ step: stepIdx + 1, maxSteps, phase: 'thinking' });
-        if (stepIdx > 0 && latestVisibleDraft.length > 0) {
-            emitDeltaSafe({ text: '', step: stepIdx + 1, reset: true });
-        }
-
-        const studioVals = readStudioSettingValues(workspaceRoot);
-        const orchEnabled = Boolean(studioVals['orchestrateMode.enabled']);
-        const fleetEnabled = orchEnabled && Boolean(studioVals['orchestrateMode.fleetEnabled']);
-        const offloadRoute = String(studioVals['costShield.workerRoute'] ?? 'agentsProfile');
-        const fleetContextBlock = fleetEnabled
-            ? `\n- orchestrate_mode: enabled\n- fleet_mode: ON (Collaborator Offload Route: ${offloadRoute}) — Proactively fan out parallel read-only Collaborators via harmony_parallel (roles: scout, researcher, critic, verifier, cost_sentinel) while keeping final synthesis and write authority in the Conductor seat.`
-            : (orchEnabled ? `\n- orchestrate_mode: enabled (read-only orchestration calls pre-approved)` : '');
-
-        const prompt = localAgentMod.buildTurnPrompt({
-            userMessage: currentUserMsg,
-            history,
-            toolResult: lastToolResult,
-            workspaceContextBlock: `WORKSPACE CONTEXT:\n- workspace_root: ${workspaceRoot}\n- host_mode: standalone-desktop${fleetContextBlock}${activeGemBlock}`,
-        });
-
-        let rawResponse: string;
-        const cts = new HeadlessCancellationTokenSource();
-        const extSub = options.cancellationToken?.onCancellationRequested(() => cts.cancel());
-        let stepEmittedVisible = false;
-        const stepFilter = createAgentStepStreamFilter({
-            onVisibleDelta: (delta) => {
-                stepEmittedVisible = true;
-                emitDeltaSafe({ text: delta, step: stepIdx + 1 });
-            },
-            onToolCallDetected: () => {
-                if (stepEmittedVisible) {
-                    stepEmittedVisible = false;
-                    emitDeltaSafe({ text: '', step: stepIdx + 1, reset: true });
-                }
-            },
-        });
-        try {
-            const consultRes = await providersMod.consult(
-                ctx.secrets,
-                {
-                    provider,
-                    tier,
-                    modelOverride,
-                    question: prompt,
-                    maxTokens: stepMaxTokens,
-                    onDelta: options.onDelta ? (d) => stepFilter.push(d) : undefined,
-                    onReset: options.onDelta ? () => {
-                        stepEmittedVisible = false;
-                        emitDeltaSafe({ text: '', step: stepIdx + 1, reset: true });
-                    } : undefined,
-                },
-                cts.token as any
-            );
-            rawResponse = consultRes.text;
-            stepFilter.finish();
-        } catch (err: any) {
-            if (isCancelled()) {
-                return {
-                    ok: false,
-                    cancelled: true,
-                    reply: latestVisibleDraft.trim() || '⏹ Stopped by user.',
-                    provider: String(provider),
-                    tier,
-                    toolTrace,
-                    whispersDelivered,
-                };
-            }
-            return {
-                ok: false,
-                reply: `Provider call failed (${provider}/${tier}): ${err?.message ?? String(err)}`,
-                provider: String(provider),
-                tier,
-                toolTrace,
-                whispersDelivered,
-            };
-        } finally {
-            extSub?.dispose();
-            cts.dispose();
-        }
-
-        const parsed = localAgentMod.parseAgentOutput(rawResponse);
-        if (parsed.kind === 'final') {
-            return {
-                ok: true,
-                reply: parsed.text,
-                provider: String(provider),
-                tier,
-                toolTrace,
-                whispersDelivered,
-            };
-        }
-
-        if (stepEmittedVisible) {
-            emitDeltaSafe({ text: '', step: stepIdx + 1, reset: true });
-        }
-
-        if (parsed.name === 'ask_question' || parsed.name === 'harmony_ask_question') {
-            const resumeHistory: Array<{ role: 'user' | 'assistant' | 'tool'; content: string; tag?: string }> = [...history];
-            if (currentUserMsg) {
-                resumeHistory.push({ role: 'user', content: currentUserMsg });
-                currentUserMsg = null;
-            }
-            resumeHistory.push({
-                role: 'assistant',
-                content: `TOOL_CALL: ${JSON.stringify({ name: parsed.name, arguments: parsed.arguments })}`,
-            });
-            const pendingAsk = normalizeStudioAskArguments(parsed.name, parsed.arguments || {}, resumeHistory);
-            const askStepEntry = {
-                step: stepIdx + 1,
-                tool: parsed.name,
-                input: parsed.arguments,
-                ok: true,
-                durationMs: 0,
-                resultPreview: `[Flow-State ${pendingAsk.mode}] ${pendingAsk.question}`,
-            };
-            toolTrace.push(askStepEntry);
-            if (options.onToolStep) {
-                try { options.onToolStep(askStepEntry); } catch { /* ignore */ }
-            }
-            if (options.onAskQuestion) {
-                try { options.onAskQuestion(pendingAsk); } catch { /* ignore */ }
-            }
-            return {
-                ok: true,
-                awaitingInput: true,
-                pendingAsk,
-                reply: '',
-                provider: String(provider),
-                tier,
-                toolTrace,
-                whispersDelivered,
-            };
-        }
-
-        emitStatusSafe({ step: stepIdx + 1, maxSteps, phase: 'tool_running', tool: parsed.name });
-
-        const toolStartMs = Date.now();
-        const execResult = await toolExecMod.executeTool({
-            id: parsed.id,
-            name: parsed.name,
-            arguments: parsed.arguments,
-        });
-        const toolDurationMs = Date.now() - toolStartMs;
-
-        const resolvedResult = execResult ?? {
-            tool_call_id: parsed.id,
-            ok: false,
-            result: `Tool ${parsed.name} is interactive or unavailable in non-interactive turn.`,
-        };
-
-        const stepEntry = {
-            step: stepIdx + 1,
-            tool: parsed.name,
-            input: parsed.arguments,
-            ok: resolvedResult.ok,
-            durationMs: toolDurationMs,
-            resultPreview: resolvedResult.result.slice(0, 1200),
-        };
-        toolTrace.push(stepEntry);
-        if (options.onToolStep) {
-            try { options.onToolStep(stepEntry); } catch { /* ignore */ }
-        }
-
-        if (currentUserMsg) {
-            history.push({ role: 'user', content: currentUserMsg });
-            currentUserMsg = null;
-        }
-        history.push({
-            role: 'assistant',
-            content: `TOOL_CALL: ${JSON.stringify({ name: parsed.name, arguments: parsed.arguments })}`,
-        });
-        history.push({
-            role: 'tool',
-            content: resolvedResult.result.slice(0, 2000),
-            tag: parsed.name,
-        } as any);
-        lastToolResult = resolvedResult;
-    }
-
-    if (isCancelled()) {
-        return {
-            ok: false,
-            cancelled: true,
-            reply: latestVisibleDraft.trim() || '⏹ Stopped by user.',
-            provider: String(provider),
-            tier,
-            toolTrace,
-            whispersDelivered,
-        };
-    }
-
-    await drainLiveWhispers(maxSteps);
-    emitStatusSafe({ step: maxSteps, maxSteps, phase: 'synthesizing' });
-    if (latestVisibleDraft.length > 0) {
-        emitDeltaSafe({ text: '', step: maxSteps + 1, reset: true });
-    }
-    let finalSynthesis = '';
-    const synthCts = new HeadlessCancellationTokenSource();
-    const synthExtSub = options.cancellationToken?.onCancellationRequested(() => synthCts.cancel());
-    const synthFilter = createAgentStepStreamFilter({
-        onVisibleDelta: (delta) => emitDeltaSafe({ text: delta, step: maxSteps + 1 }),
+        },
+        formatWhispersFn: (items) => whisperMod.formatWhispersForPrompt(items as any),
+        studioSettings,
+        requireWriteConfirmation: options.requireWriteConfirmation,
+        planOnlyMode: options.planOnlyMode,
+        enableInFlightCheckpoint: options.enableInFlightCheckpoint,
+        cancellationToken: options.cancellationToken,
+        onDelta: options.onDelta ? (d) => options.onDelta!(d) : undefined,
+        onStepStatus: options.onStepStatus ? (s) => options.onStepStatus!(s) : undefined,
+        onToolStep: options.onToolStep
+            ? (step) => options.onToolStep!({ ...step, step: step.step ?? 1 })
+            : undefined,
+        onWhisper: options.onWhisper ? (w) => options.onWhisper!(w) : undefined,
+        onAskQuestion: (ask) => {
+            // Normalize via Studio helper so askId/options/mode match Studio invariants identically
+            const normalized: StudioPendingAskQuestion = ask.escrowId
+                ? (ask as StudioPendingAskQuestion)
+                : normalizeStudioAskArguments(ask.toolName, {
+                    mode: ask.mode,
+                    question: ask.question,
+                    header: ask.header,
+                    message: ask.message,
+                    thought: ask.thought,
+                    options: ask.options,
+                    allowFreeformInput: ask.allowFreeformInput,
+                    multiSelect: ask.multiSelect,
+                    readyCheckbox: ask.readyCheckbox,
+                    readyLabel: ask.readyLabel,
+                }, ask.resumeHistory);
+            options.onAskQuestion?.(normalized);
+        },
+        modelStreamAdapter: options.modelStreamAdapter,
     });
-    try {
-        const synthPrompt = localAgentMod.buildTurnPrompt({
-            userMessage: 'Tool step budget reached for this turn. Please provide a clear, complete final response to the user summarizing what was done and answering their request in plain prose (do not emit another TOOL_CALL).',
-            history,
-            toolResult: lastToolResult,
-            workspaceContextBlock: `WORKSPACE CONTEXT:\n- workspace_root: ${workspaceRoot}\n- host_mode: standalone-desktop${activeGemBlock}`,
-        });
-        const synthRes = await providersMod.consult(
-            ctx.secrets,
-            {
-                provider,
-                tier,
-                modelOverride,
-                question: synthPrompt,
-                maxTokens: stepMaxTokens,
-                onDelta: options.onDelta ? (d) => synthFilter.push(d) : undefined,
-                onReset: options.onDelta ? () => emitDeltaSafe({ text: '', step: maxSteps + 1, reset: true }) : undefined,
-            },
-            synthCts.token as any
-        );
-        synthFilter.finish();
-        const synthParsed = localAgentMod.parseAgentOutput(synthRes.text);
-        finalSynthesis = synthParsed.kind === 'final' ? synthParsed.text : synthRes.text;
-    } catch {
-        // Fallback below if synthesis call fails
-    } finally {
-        synthExtSub?.dispose();
-        synthCts.dispose();
-    }
 
     return {
-        ok: true,
-        reply: finalSynthesis.trim() || `Completed ${toolTrace.length} tool step(s). Latest result:\n\n${lastToolResult?.result ?? '(none)'}`,
-        provider: String(provider),
-        tier,
-        toolTrace,
-        whispersDelivered,
+        ...engineResult,
+        ...(engineResult.pendingAsk ? { pendingAsk: engineResult.pendingAsk as StudioPendingAskQuestion } : {}),
     };
 }
 
@@ -1208,7 +992,7 @@ export async function handleStandaloneMcpJsonRpc(
                 protocolVersion: '2024-11-05',
                 serverInfo: {
                     name: 'harmony-standalone-mcp',
-                    version: '0.4.17',
+                    version: '0.4.20',
                 },
                 capabilities: {
                     tools: { listChanged: false },
@@ -1260,20 +1044,55 @@ export async function handleStandaloneMcpJsonRpc(
     };
 }
 
-function computeStandaloneBuildId(workspaceRoot: string): string {
+function readManifestVersion(workspaceRoot: string): string {
     try {
         const candidates = [
-            path.join(workspaceRoot, 'out', 'host', 'standaloneServer.js'),
-            __filename,
+            path.join(workspaceRoot, 'package.json'),
+            path.resolve(__dirname, '..', '..', 'package.json'),
         ];
-        for (const candidate of candidates) {
-            if (candidate && fs.existsSync(candidate)) {
-                const raw = fs.readFileSync(candidate);
-                return crypto.createHash('sha256').update(raw).digest('hex').slice(0, 12);
+        for (const p of candidates) {
+            if (fs.existsSync(p)) {
+                const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+                if (typeof pkg?.version === 'string' && pkg.version.trim()) {
+                    return pkg.version.trim();
+                }
             }
         }
     } catch { /* ignore */ }
-    return '0.4.17-mem';
+    return '0.4.20';
+}
+
+function computeStandaloneBuildId(workspaceRoot: string): string {
+    try {
+        const hash = crypto.createHash('sha256');
+        let hashedAny = false;
+        const serverCandidates = [
+            path.join(workspaceRoot, 'out', 'host', 'standaloneServer.js'),
+            __filename,
+        ];
+        for (const candidate of serverCandidates) {
+            if (candidate && fs.existsSync(candidate)) {
+                hash.update(fs.readFileSync(candidate));
+                hashedAny = true;
+                break;
+            }
+        }
+        const engineCandidates = [
+            path.join(workspaceRoot, 'out', 'core', 'turnEngine.js'),
+            path.resolve(__dirname, '..', 'core', 'turnEngine.js'),
+        ];
+        for (const candidate of engineCandidates) {
+            if (candidate && fs.existsSync(candidate)) {
+                hash.update(fs.readFileSync(candidate));
+                hashedAny = true;
+                break;
+            }
+        }
+        if (hashedAny) {
+            return hash.digest('hex').slice(0, 12);
+        }
+    } catch { /* ignore */ }
+    return '0.4.20-mem';
 }
 
 function detectHostColorKind(): 'light' | 'dark' | 'auto' {
@@ -1446,6 +1265,8 @@ header h1 {
 }
 .icon-pill {
   padding: 4px 8px;
+  min-height: 24px;
+  min-width: 24px;
   font-size: 11.5px;
   border-radius: 6px;
   background: var(--panel-alt);
@@ -1859,6 +1680,8 @@ body[data-theme="calm"] .msg.assistant .msg-header { color: #ddd6fe; }
   top: 5px;
   right: 6px;
   padding: 2px 7px;
+  min-height: 24px;
+  min-width: 24px;
   font-size: 10.5px;
   border-radius: 4px;
   background: rgba(30, 41, 59, 0.9);
@@ -1961,6 +1784,7 @@ body[data-theme="calm"] .msg.assistant .msg-header { color: #ddd6fe; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-height: 24px;
   font-size: 12px;
   color: #e9d5ff;
   cursor: pointer;
@@ -1996,6 +1820,7 @@ details.autonomous-progress-group.visible {
 }
 details.autonomous-progress-group > summary {
   cursor: pointer;
+  min-height: 24px;
   font-size: 12px;
   font-weight: 600;
   color: #cbd5e1;
@@ -2038,6 +1863,7 @@ details.tool-step-card.fail {
 }
 details.tool-step-card summary {
   cursor: pointer;
+  min-height: 24px;
   font-weight: 600;
   color: #e2e8f0;
   display: flex;
@@ -2096,6 +1922,8 @@ details.tool-step-card pre {
   align-items: center;
   gap: 3px;
   padding: 2px 6px;
+  min-height: 24px;
+  min-width: 24px;
   border-radius: 999px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -2162,6 +1990,8 @@ details.tool-step-card pre {
 }
 .pill-select {
   padding: 3px 7px;
+  min-height: 24px;
+  min-width: 24px;
   font-size: 11.5px;
   border-radius: 999px;
   background: var(--panel-alt);
@@ -2172,6 +2002,8 @@ details.tool-step-card pre {
 }
 .pill-btn {
   padding: 4px 8px;
+  min-height: 24px;
+  min-width: 24px;
   font-size: 11.5px;
   border-radius: 999px;
   background: var(--panel-alt);
@@ -2306,6 +2138,8 @@ details.tool-step-card pre {
   border: 1px solid transparent;
   color: var(--muted);
   padding: 2px 6px;
+  min-height: 24px;
+  min-width: 24px;
   font-size: 11px;
   border-radius: 4px;
   cursor: pointer;
@@ -2394,7 +2228,7 @@ pre.output {
     <button id="toggleGemsBtn" class="icon-pill" title="Prism Sanctuary: Dedicated specialist rooms, multi-profile JSON importer, and strict context isolation">🔮 Prisms</button>
     <button id="toggleHistoryBtn" class="icon-pill" title="View Session &amp; Workspace Continuity History">🕒 History</button>
     <button id="toggleSettingsBtn" class="icon-pill" title="Edit settings that apply to Harmony Chat and @harmony alike">⚙ Settings</button>
-    <select id="themeSelect" class="icon-pill" title="Theme Superposition: Stay in sync with VS Code theme automatically, or pick any custom theme!">
+    <select id="themeSelect" class="icon-pill" aria-label="Theme (auto-syncs with VS Code)" title="Theme Superposition: Stay in sync with VS Code theme automatically, or pick any custom theme!">
       <option value="vscode">🎨 Auto (VS Code)</option>
       <option value="nebula">🌌 Nebula</option>
       <option value="obsidian">💎 Obsidian</option>
@@ -2415,7 +2249,7 @@ pre.output {
     <button id="closeHistoryBtn" class="icon-pill">✕</button>
   </div>
   <div style="padding:8px 14px;border-bottom:1px solid var(--border);display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-    <input id="quickSaveNameInput" type="text" placeholder="Save current thread as (e.g. auth-fix)…" style="flex:1;min-width:150px;padding:4px 8px;font-size:12px;" />
+    <input id="quickSaveNameInput" type="text" aria-label="Name for saving this thread" placeholder="Save current thread as (e.g. auth-fix)…" style="flex:1;min-width:150px;padding:4px 8px;font-size:12px;" />
     <button id="quickSaveSessionBtn" class="pill-btn" title="Save active chat thread to .harmony/sessions/ (shared with @harmony /resume)">💾 Save Session</button>
     <span id="quickSaveStatus" style="font-size:11px;color:var(--muted);"></span>
   </div>
@@ -2443,7 +2277,7 @@ pre.output {
   </div>
   <div class="history-drawer-list">
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-      <select id="gemImportAccountSelect" class="pill-select">
+      <select id="gemImportAccountSelect" class="pill-select" aria-label="Prism import profile">
         <option value="enterprise">🏢 Profile: Enterprise Workspace</option>
         <option value="regular-1">👤 Profile: Workspace #1</option>
         <option value="regular-2">👤 Profile: Workspace #2</option>
@@ -2452,7 +2286,7 @@ pre.output {
       <span id="gemHarvesterStatus" style="font-size:11px;color:var(--muted);">Author or paste a local Prism JSON bundle</span>
     </div>
     <div style="display:flex;gap:6px;align-items:flex-start;margin-top:4px;">
-      <textarea id="gemImportJsonInput" rows="2" placeholder="Paste harmony-prisms-*.json or Prism JSON array here to store in .harmony/prisms/…" style="flex:1;font-size:11.5px;font-family:Consolas,monospace;"></textarea>
+      <textarea id="gemImportJsonInput" rows="2" aria-label="Prism JSON bundle to import" placeholder="Paste harmony-prisms-*.json or Prism JSON array here to store in .harmony/prisms/…" style="flex:1;font-size:11.5px;font-family:Consolas,monospace;"></textarea>
       <button id="importGemBundleBtn" class="pill-btn">📥 Import Prisms</button>
     </div>
     <div id="gemsDrawerList" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;"></div>
@@ -2465,8 +2299,8 @@ pre.output {
       <span id="filteredCount">${toolCount}</span>
     </div>
     <div class="controls">
-      <input id="toolSearch" type="search" placeholder="Filter tools (e.g. dns, wp, cloud, rigor)..." />
-      <select id="toolCategory">
+      <input id="toolSearch" type="search" aria-label="Filter the tool catalog" placeholder="Filter tools (e.g. dns, wp, cloud, rigor)..." />
+      <select id="toolCategory" aria-label="Filter tools by category">
         <option value="">All Categories</option>
         <option value="it-network">IT &amp; Network Diagnostics</option>
         <option value="wordpress-hosting">WordPress / cPanel / Bluehost</option>
@@ -2487,7 +2321,7 @@ pre.output {
       <span id="activePersonaBadge" style="font-weight:600;color:#e9d5ff;">🎼 Conductor</span>
       <span id="activePersonaSub" style="opacity:0.75;">your seat · holds tool authority</span>
       <span style="flex:1;"></span>
-      <select id="gemFamilySelect" class="meta-pill" style="padding:1px 6px;" title="Dedicated Prism Anchor: Switch to any Prism room with strict context isolation">
+      <select id="gemFamilySelect" class="meta-pill" aria-label="Prism anchor room" style="padding:1px 6px;" title="Dedicated Prism Anchor: Switch to any Prism room with strict context isolation">
         <option value="">🎼 Seat: Conductor (Default)</option>
       </select>
       <span style="opacity:0.6;">⚡ Collaborators are advisory peers</span>
@@ -2508,7 +2342,7 @@ pre.output {
       <div id="omniPalette" class="omni-palette">
         <div class="omni-palette-header">
           <span id="omniPaletteTitle">🧰 Tool Omni-Palette (${toolCount})</span>
-          <input id="omniSearchInput" type="search" placeholder="Search slash commands or tools..." style="flex:1;min-width:120px;padding:4px 8px;font-size:12px;" />
+          <input id="omniSearchInput" type="search" aria-label="Search slash commands and tools" placeholder="Search slash commands or tools..." style="flex:1;min-width:120px;padding:4px 8px;font-size:12px;" />
           <button id="closeOmniBtn" class="icon-pill">✕</button>
         </div>
         <div id="slashCommandList" style="display:none;border-bottom:1px solid rgba(168,85,247,0.25);"></div>
@@ -2518,12 +2352,17 @@ pre.output {
       <div class="composer-meta-row">
         <div class="composer-meta-pills">
           <span class="meta-pill" title="Workspace: ${escapedRoot}">💻 Local</span>
-          <select id="costShieldModeSelect" class="meta-pill" style="padding:1px 5px;" title="Context Shield Mode (prefix-locking, duplicate-read deduplication &amp; adaptive thinking; not a billing cap)">
+          <select id="experienceModeSelect" class="meta-pill" aria-label="Experience mode" style="padding:1px 6px;font-weight:600;" title="Sovereign Experience Mode: Guided (confirm every write) · Balanced (auto read-fanout) · Smooth Flow (auto-snapshot local edits + 1-click Undo Turn, pause only on Red blast-radius)">
+            <option value="guided">🛡️ Mode: Guided</option>
+            <option value="balanced">⚖️ Mode: Balanced</option>
+            <option value="smooth">🌊 Mode: Smooth Flow</option>
+          </select>
+          <select id="costShieldModeSelect" class="meta-pill" aria-label="Context Shield mode" style="padding:1px 5px;" title="Context Shield Mode (prefix-locking, duplicate-read deduplication &amp; adaptive thinking; not a billing cap)">
             <option value="auto">🛡️ Context Shield: Auto</option>
             <option value="manual">🛡️ Context Shield: Manual</option>
             <option value="off">🛡️ Context Shield: Off</option>
           </select>
-          <select id="costShieldRouteSelect" class="meta-pill" style="padding:1px 5px;" title="Collaboration Route">
+          <select id="costShieldRouteSelect" class="meta-pill" aria-label="Collaboration route" style="padding:1px 5px;" title="Collaboration Route">
             <option value="agentsProfile">⚡ Collaborator: Auto Profile</option>
             <option value="deepseek:coding">⚡ Collaborator: DeepSeek V4.1</option>
             <option value="deepseek:light">⚡ Collaborator: DeepSeek Light</option>
@@ -2533,7 +2372,7 @@ pre.output {
             <option value="openai:coding">⚡ Collaborator: OpenAI Coding</option>
           </select>
           <button id="fleetModeToggleBtn" type="button" class="meta-pill" style="padding:1px 7px;cursor:pointer;" title="Toggle Fleet Mode (Orchestrate sub-option: Conductor + parallel Collaborator offload)">🚀 Fleet: Off</button>
-          <select id="geminiEndpointSelect" class="meta-pill" style="padding:1px 5px;" title="Gemini Backend: Switch between Google AI Studio and Google Cloud Vertex AI (GCP Billing &amp; Credits)">
+          <select id="geminiEndpointSelect" class="meta-pill" aria-label="Gemini backend" style="padding:1px 5px;" title="Gemini Backend: Switch between Google AI Studio and Google Cloud Vertex AI (GCP Billing &amp; Credits)">
             <option value="ai-studio">☁️ Gemini: AI Studio</option>
             <option value="vertex">☁️ Gemini: Vertex AI (GCP)</option>
           </select>
@@ -2542,30 +2381,35 @@ pre.output {
       </div>
 
       <div class="composer-card">
-        <textarea id="chatInput" rows="2" placeholder="Ask anything, type / for ${toolCount} tools, or press Enter mid-turn to whisper live…"></textarea>
+        <textarea id="chatInput" rows="2" aria-label="Message Harmony" placeholder="Ask anything, type / for ${toolCount} tools, or press Enter mid-turn to whisper live…"></textarea>
         <div class="composer-toolbar">
           <div class="composer-toolbar-left">
             <button id="openOmniBtn" class="pill-btn" title="Search &amp; invoke any of the ${toolCount} tools inline">🧰 <span class="btn-label-wide">/Tools</span></button>
-            <select id="frontierPresetSelect" class="pill-select" title="Model &amp; Frontier Selector">
+            <select id="frontierPresetSelect" class="pill-select" aria-label="Model and frontier preset" title="Model &amp; Frontier Selector">
               <option value="deepseek:coding">⚡ DeepSeek Flash V4.1</option>
-              <option value="gemini:premium:gemini-4-argon">🌟 Gemini 4 Argon (Frontier)</option>
+              <option value="gemini:coding:gemini-helium">⚡ Gemini Helium (2× Fast Coding &amp; Subagents)</option>
               <option value="gemini:premium:gemini-4-carbon">🌟 Gemini 4 Carbon (Frontier)</option>
               <option value="gemini:premium:gemini-4-neon">🌟 Gemini 4 Neon (Pareto Frontier)</option>
+              <option value="gemini:premium:gemini-4-argon">🌟 Gemini 4 Argon (Vertex AI / Existing Projects)</option>
               <option value="gemini:coding:gemini-4-hydrogen">⚡ Gemini 4 Hydrogen (Fast)</option>
-              <option value="gemini:premium">🌟 Gemini Frontier (Premium)</option>
-              <option value="claude:premium">🌟 Claude Frontier (Premium)</option>
-              <option value="claude:heavy">🌟 Claude Opus (Heavy)</option>
-              <option value="openai:premium">🌟 OpenAI Frontier (Premium)</option>
-              <option value="openai:heavy">🌟 OpenAI Heavy (Coding)</option>
+              <option value="claude:premium:claude-fable-5-2">🌟 Claude Fable 5.2 (Frontier)</option>
+              <option value="claude:premium:claude-mythos-5-2">🌟 Claude Mythos 5.2 (Frontier)</option>
+              <option value="claude:heavy:claude-opus-5-6">🌟 Claude Opus 5.6 (Heavy Coding)</option>
+              <option value="claude:mid:claude-sonnet-5-6">⚡ Claude Sonnet 5.6 (Mid)</option>
+              <option value="openai:premium:gpt-6.3-astra">🌟 OpenAI gpt-6.3-astra (Frontier)</option>
+              <option value="openai:heavy:gpt-6.2-sol">🌟 GPT-6.2 Sol (Heavy Coding)</option>
+              <option value="openai:mid:gpt-6.1-terra">⚡ GPT-6.1 Terra (Mid)</option>
               <option value="deepseek:premium">🌟 DeepSeek V4 Pro</option>
               <option value="gemini:light">⚡ Gemini 3.8 Flash (Fast)</option>
-              <option value="claude:mid">⚡ Claude Sonnet (Mid)</option>
               <option value="kimiCode:coding">⚡ Kimi Code K3</option>
-              <option value="zhipu-coding:coding">⚡ Zhipu GLM-5.3</option>
-              <option value="alibaba:heavy">🌟 Qwen 3.8 Max</option>
+              <option value="moonshot:heavy:kimi-k3.1-pro">🌟 Kimi K3.1 Pro</option>
+              <option value="moonshot:light:kimi-k3.2-flash">⚡ Kimi K3.2 Flash (1M Multimodal)</option>
+              <option value="zhipu-coding:coding:glm-5.4">⚡ Zhipu GLM-5.4</option>
+              <option value="alibaba:heavy:qwen4-max">🌟 Qwen 4 Max</option>
+              <option value="local:coding">🖥️ Sovereign Local (Ollama / LM Studio · 127.0.0.1)</option>
               <option value="custom">🔧 Custom Route…</option>
             </select>
-            <select id="providerSelect" class="pill-select" style="display:none;max-width:105px;">
+            <select id="providerSelect" class="pill-select" aria-label="Model provider" style="display:none;max-width:105px;">
               <option value="deepseek">DeepSeek</option>
               <option value="gemini">Gemini</option>
               <option value="claude">Claude</option>
@@ -2576,8 +2420,9 @@ pre.output {
               <option value="moonshot">Moonshot Kimi</option>
               <option value="tencent">Tencent</option>
               <option value="openrouter">OpenRouter</option>
+              <option value="local">Local (127.0.0.1)</option>
             </select>
-            <select id="tierSelect" class="pill-select" style="display:none;max-width:95px;">
+            <select id="tierSelect" class="pill-select" aria-label="Model tier" style="display:none;max-width:95px;">
               <option value="coding">Coding</option>
               <option value="light">Light</option>
               <option value="mid">Mid</option>
@@ -2604,7 +2449,7 @@ pre.output {
     </div>
     <div class="controls">
       <div id="selectedToolDesc" style="font-size:12px;color:var(--muted);">Click any tool on the left to inspect its schema and invoke it headlessly.</div>
-      <textarea id="toolInputJson" rows="6" style="font-family:Consolas,monospace;font-size:12px;">{}</textarea>
+      <textarea id="toolInputJson" rows="6" aria-label="Tool input JSON" style="font-family:Consolas,monospace;font-size:12px;">{}</textarea>
     </div>
     <div class="section-header">Tool / State Output</div>
     <pre id="toolOutput" class="output">Ready.</pre>
@@ -2970,13 +2815,13 @@ function appendToolStepCard(stepsBox, stepObj) {
 
 const RESOLVED_MODEL_MAP = {
   deepseek: { light: 'deepseek-flash (V4.1)', mid: 'deepseek-flash (V4.1)', coding: 'deepseek-flash (V4.1)', heavy: 'deepseek-v4-pro', premium: 'deepseek-v4-pro' },
-  gemini: { light: 'gemini-3.8-flash', mid: 'gemini-3.8-flash', coding: 'gemini-3.8-flash', heavy: 'gemini-3.1-pro-preview', premium: 'gemini-4-argon' },
-  claude: { light: 'claude-haiku', mid: 'claude-sonnet', coding: 'claude-opus', heavy: 'claude-opus', premium: 'claude-frontier' },
-  openai: { light: 'openai-light', mid: 'openai-mid', coding: 'openai-heavy', heavy: 'openai-heavy', premium: 'openai-frontier' },
+  gemini: { light: 'gemini-3.8-flash', mid: 'gemini-helium', coding: 'gemini-helium', heavy: 'gemini-4-neon', premium: 'gemini-4-carbon' },
+  claude: { light: 'claude-haiku-5-5', mid: 'claude-sonnet-5-6', coding: 'claude-opus-5-6', heavy: 'claude-opus-5-6', premium: 'claude-fable-5-2' },
+  openai: { light: 'gpt-6-luna', mid: 'gpt-6.1-terra', coding: 'gpt-6.2-sol', heavy: 'gpt-6.2-sol', premium: 'gpt-6.3-astra' },
   kimiCode: { light: 'kimi-for-coding', mid: 'kimi-for-coding', coding: 'k3', heavy: 'k3', premium: 'k3' },
-  'zhipu-coding': { light: 'glm-5.2', mid: 'glm-5.2', coding: 'glm-5.3', heavy: 'glm-5.3', premium: 'glm-5.3' },
-  alibaba: { light: 'qwen3.7-flash', mid: 'qwen3.7-plus', coding: 'qwen3-coder-plus', heavy: 'qwen3.8-max', premium: 'qwen3.8-max' },
-  moonshot: { light: 'kimi-k2.6', mid: 'kimi-k2.7-code', coding: 'kimi-k3', heavy: 'kimi-k3', premium: 'kimi-k3' },
+  'zhipu-coding': { light: 'glm-5.2', mid: 'glm-5.2', coding: 'glm-5.4', heavy: 'glm-5.4', premium: 'glm-5.4' },
+  alibaba: { light: 'qwen3.8-flash', mid: 'qwen3.7-plus', coding: 'qwen3-coder-plus', heavy: 'qwen4-max', premium: 'qwen4-max' },
+  moonshot: { light: 'kimi-k2.6', mid: 'kimi-k2.7-code', coding: 'kimi-k3.1-pro', heavy: 'kimi-k3.1-pro', premium: 'kimi-k3.1-pro' },
   tencent: { light: 'hy3-preview', mid: 'hy3-preview', coding: 'hy3-preview', heavy: 'hy3-preview', premium: 'hy3-preview' },
   openrouter: { light: 'tencent/hy3-preview', mid: 'Qwen3-235B', coding: 'tencent/hy3-preview', heavy: 'deepseek-r1:free', premium: 'deepseek-v4-flash' }
 };
@@ -3542,11 +3387,34 @@ function applyFleetPillVisual(active) {
   btn.setAttribute('aria-pressed', fleetModeActive ? 'true' : 'false');
 }
 
+function applyExperiencePillVisual(modeVal) {
+  const sel = document.getElementById('experienceModeSelect');
+  if (!sel) return;
+  const clean = (modeVal === 'smooth' || modeVal === 'balanced') ? modeVal : 'guided';
+  sel.value = clean;
+  if (clean === 'smooth') {
+    sel.style.borderColor = 'rgba(34,211,238,0.65)';
+    sel.style.background = 'rgba(6,182,212,0.16)';
+    sel.style.color = '#a5f3fc';
+  } else if (clean === 'balanced') {
+    sel.style.borderColor = 'rgba(168,85,247,0.5)';
+    sel.style.background = 'rgba(168,85,247,0.12)';
+    sel.style.color = '#e9d5ff';
+  } else {
+    sel.style.borderColor = '';
+    sel.style.background = '';
+    sel.style.color = '';
+  }
+}
+
 function syncMetaControlsFromSettings(settings) {
   if (!Array.isArray(settings)) return;
   const byKey = {};
   for (const row of settings) {
     if (row && row.key) byKey[row.key] = row.value;
+  }
+  if (byKey['experience.mode'] !== undefined) {
+    applyExperiencePillVisual(String(byKey['experience.mode'] || 'guided'));
   }
   if (byKey['costShield.mode'] && document.getElementById('costShieldModeSelect')) {
     document.getElementById('costShieldModeSelect').value = String(byKey['costShield.mode']);
@@ -3709,6 +3577,11 @@ window.addEventListener('focus', () => {
    ---------------------------------------------------------------- */
 const SLASH_COMMANDS = [
   {
+    name: 'smooth',
+    usage: '/smooth [on | off | balanced | guided | status]',
+    help: 'Switch Sovereign Experience Mode (🌊 Smooth Flow auto-snapshots workspace edits with 1-click Undo Turn)'
+  },
+  {
     name: 'save',
     usage: '/save <name>',
     help: 'Save this thread to .harmony/sessions/<name>.json — resumable in Harmony Chat, :8789, or @harmony'
@@ -3820,6 +3693,53 @@ function handleSlashCommand(text) {
   if (!cmdMatch) return false;
   const name = cmdMatch[1].toLowerCase();
   const restArg = (cmdMatch[2] || '').trim();
+  if (name === 'smooth') {
+    const lower = restArg.toLowerCase();
+    const curSel = document.getElementById('experienceModeSelect');
+    const curMode = (curSel && curSel.value) || 'guided';
+    if (!lower || lower === 'status') {
+      const echo = createChatBubble('user', '👤 You', '/smooth status');
+      echo.body.textContent = '/smooth status';
+      const card = createChatBubble('assistant', '🌊 Experience Mode Status', 'harmony-chat');
+      renderFormattedBody(
+        card.body,
+        '**Active Experience Mode:** **' + curMode + '**\\n\\n' +
+        '- **🌊 smooth (/smooth on)**: Auto-snapshots workspace edits with 1-click **↩ Undo Turn** and pauses only on Red blast-radius actions (git push, destructive deletes, secrets).\\n' +
+        '- **⚖️ balanced (/smooth balanced)**: Pre-approves read-only Collaborator fan-out; confirms writes & terminal commands.\\n' +
+        '- **🛡️ guided (/smooth off / /smooth guided)**: Confirms every mutating tool step.'
+      );
+      return true;
+    }
+    let nextMode = null;
+    if (lower === 'on' || lower === 'enable' || lower === 'smooth') nextMode = 'smooth';
+    else if (lower === 'balanced') nextMode = 'balanced';
+    else if (lower === 'off' || lower === 'disable' || lower === 'guided') nextMode = 'guided';
+    if (nextMode) {
+      const echo = createChatBubble('user', '👤 You', '/smooth ' + lower);
+      echo.body.textContent = '/smooth ' + lower;
+      const card = createChatBubble('assistant', '🌊 Experience Mode', 'harmony-chat');
+      card.body.textContent = 'Updating Experience Mode…';
+      applyExperiencePillVisual(nextMode);
+      void (async () => {
+        try {
+          const res = await api('/api/settings', 'POST', { key: 'experience.mode', value: nextMode }, 10000);
+          if (res && Array.isArray(res.settings)) syncMetaControlsFromSettings(res.settings);
+          renderFormattedBody(
+            card.body,
+            nextMode === 'smooth'
+              ? '🌊 **Sovereign Smooth Flow is now ON.** Workspace edits automatically record a pre-turn Undo Capsule (**↩ Undo Turn**), while Red blast-radius actions (git push, destructive deletes, secrets) still pause for confirmation.'
+              : nextMode === 'balanced'
+                ? '⚖️ **Experience Mode set to Balanced** (read-only fan-out pre-approved; writes confirm).'
+                : '🛡️ **Experience Mode set to Guided** (every mutating action confirms first).'
+          );
+        } catch (err) {
+          card.body.textContent = 'Failed to update Experience Mode: ' + (err && err.message ? err.message : String(err));
+        }
+      })();
+      return true;
+    }
+    return false;
+  }
   if (name === 'fleet') {
     const arg = restArg;
     const lower = arg.toLowerCase();
@@ -4102,6 +4022,8 @@ document.getElementById('sendChatBtn').onclick = async () => {
   // anything unrecognised falls through to the agent exactly as it did before.
   if (text.charAt(0) === '/' && handleSlashCommand(text)) return;
   isTurnRunning = true;
+  const savedPlaceholder = box.getAttribute('placeholder') || '';
+  box.setAttribute('placeholder', '💬 Turn active — type & press Enter to steer Harmony live via Mid-Turn Whisper without stopping…');
   btn.dataset.mode = 'whisper';
   btn.textContent = '💬';
   btn.title = 'Turn running — press Enter or click to inject a Live Mid-Turn Whisper!';
@@ -4266,6 +4188,50 @@ document.getElementById('sendChatBtn').onclick = async () => {
       }
       const replyText = finalTurn.reply || finalTurn.error || liveStreamBuffer || (finalTurn.pendingAsk ? '' : JSON.stringify(finalTurn, null, 2));
       renderFormattedBody(assistantBubble.body, replyText);
+      if (finalTurn.smoothFlowReceipt && (finalTurn.smoothFlowReceipt.autoApprovedCount > 0 || (Array.isArray(finalTurn.smoothFlowReceipt.touchedFiles) && finalTurn.smoothFlowReceipt.touchedFiles.length > 0))) {
+        const sr = finalTurn.smoothFlowReceipt;
+        const bar = document.createElement('div');
+        bar.style.cssText = 'margin-top:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(34,211,238,0.35);background:rgba(6,182,212,0.09);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:#cffafe;';
+        const info = document.createElement('span');
+        const fileCount = Array.isArray(sr.touchedFiles) ? sr.touchedFiles.length : 0;
+        const unbackedNote = (Array.isArray(sr.unbackedFiles) && sr.unbackedFiles.length > 0)
+          ? (' · ⚠️ ' + sr.unbackedFiles.length + ' unbacked (' + sr.unbackedFiles.join(', ') + ')')
+          : '';
+        info.textContent = '🌊 Smooth Flow · ' + (sr.autoApprovedCount || 0) + ' local action(s) auto-approved'
+          + (fileCount > 0 ? (' · ' + fileCount + ' file(s) snapshotted (' + sr.touchedFiles.slice(0, 3).join(', ') + (fileCount > 3 ? '…' : '') + ')') : '')
+          + unbackedNote;
+        bar.appendChild(info);
+        if (sr.undoAvailable && sr.capsuleId) {
+          const undoBtn = document.createElement('button');
+          undoBtn.type = 'button';
+          undoBtn.className = 'pill-btn';
+          undoBtn.style.cssText = 'border-color:rgba(34,211,238,0.6);color:#a5f3fc;padding:2px 9px;font-size:11px;cursor:pointer;';
+          undoBtn.textContent = '↩ Undo Turn';
+          undoBtn.title = 'Revert all workspace files touched in this turn back to their exact pre-turn baseline (' + sr.capsuleId + ')';
+          undoBtn.onclick = async () => {
+            undoBtn.disabled = true;
+            undoBtn.textContent = 'Reverting…';
+            try {
+              const undoRes = await api('/api/turn/undo', 'POST', { capsuleId: sr.capsuleId }, 20000);
+              if (undoRes && undoRes.ok) {
+                const totalRev = (undoRes.restored ? undoRes.restored.length : 0) + (undoRes.deleted ? undoRes.deleted.length : 0);
+                undoBtn.textContent = '✓ Reverted (' + totalRev + ')';
+                info.textContent = '↩ Smooth Flow Undo applied · restored ' + (undoRes.restored ? undoRes.restored.length : 0) + ' file(s), removed ' + (undoRes.deleted ? undoRes.deleted.length : 0) + ' newly created file(s).';
+              } else {
+                undoBtn.disabled = false;
+                undoBtn.textContent = '↩ Undo Turn';
+                info.textContent = '⚠️ Undo failed: ' + ((undoRes && undoRes.error) || 'unknown error');
+              }
+            } catch (uErr) {
+              undoBtn.disabled = false;
+              undoBtn.textContent = '↩ Undo Turn';
+              info.textContent = '⚠️ Undo error: ' + (uErr && uErr.message ? uErr.message : String(uErr));
+            }
+          };
+          bar.appendChild(undoBtn);
+        }
+        assistantBubble.body.appendChild(bar);
+      }
       const stepCount = Array.isArray(finalTurn.toolTrace) ? finalTurn.toolTrace.length : streamedToolCount;
       const stopTag = finalTurn.cancelled ? ' · stopped' : (finalTurn.pendingAsk ? ' · awaiting your answer' : '');
       assistantBubble.headerRight.textContent = routeLabel + (stepCount ? ' · ' + stepCount + ' tool step(s)' : '') + stopTag;
@@ -4305,6 +4271,7 @@ document.getElementById('sendChatBtn').onclick = async () => {
     activeTurnAbortController = null;
     activeStreamHandlers = null;
     isTurnRunning = false;
+    if (savedPlaceholder) box.setAttribute('placeholder', savedPlaceholder);
     stopBtn.classList.remove('visible');
     btn.dataset.mode = 'send';
     btn.textContent = '↑';
@@ -4526,6 +4493,18 @@ document.getElementById('offloadWorkerBtn').onclick = async () => {
     const messages = document.getElementById('chatMessages');
     messages.scrollTop = messages.scrollHeight;
   }
+};
+
+document.getElementById('experienceModeSelect').onchange = async (e) => {
+  const chosen = e.target.value;
+  applyExperiencePillVisual(chosen);
+  try {
+    const res = await api('/api/settings', 'POST', {
+      key: 'experience.mode',
+      value: chosen
+    }, 10000);
+    if (res && Array.isArray(res.settings)) syncMetaControlsFromSettings(res.settings);
+  } catch { /* best effort */ }
 };
 
 document.getElementById('costShieldModeSelect').onchange = async (e) => {
@@ -4832,7 +4811,7 @@ export function renderDevSurfaceHtml(options: {
       is the same capability, in a gated place, and it works at any window width.</p>
       <div class="inspector">
         <div>
-          <input id="devToolSearch" type="search" placeholder="Filter tools..." autocomplete="off" />
+          <input id="devToolSearch" type="search" aria-label="Filter developer tools" placeholder="Filter tools..." autocomplete="off" />
           <div id="devToolList" class="dev-tool-list" role="listbox" aria-label="Tool catalog"></div>
         </div>
         <div>
@@ -4840,7 +4819,7 @@ export function renderDevSurfaceHtml(options: {
           <p id="devToolDesc" class="muted"></p>
           <pre id="devToolSchema" class="schema"></pre>
           <label for="devToolInput">Input (JSON)</label>
-          <textarea id="devToolInput" spellcheck="false">{}</textarea>
+          <textarea id="devToolInput" aria-label="Developer tool input JSON" spellcheck="false">{}</textarea>
           <div class="row">
             <button id="devToolRun" type="button">Run tool</button>
             <span id="devToolStatus" class="muted"></span>
@@ -4950,7 +4929,7 @@ export function renderDevSurfaceHtml(options: {
             ? 'A token exists on this machine.'
             : 'No token exists on this machine yet.'}</p>
       <form id="unlockForm">
-        <input id="devToken" type="password" autocomplete="off" spellcheck="false" placeholder="Paste developer token" />
+        <input id="devToken" type="password" aria-label="Developer token" autocomplete="off" spellcheck="false" placeholder="Paste developer token" />
         <button type="submit">Unlock</button>
       </form>
       <p id="unlockStatus" class="muted"></p>
@@ -5264,6 +5243,10 @@ function probeExistingStandaloneServer(port: number, timeoutMs = 1200): Promise<
     mode?: string;
     workspaceRoot?: string;
     toolCount?: number;
+    buildId?: string;
+    activeTurnCount?: number;
+    draining?: boolean;
+    nextPort?: number;
 } | null> {
     if (!Number.isFinite(port) || port <= 0 || port > 65535) return Promise.resolve(null);
     return new Promise((resolve) => {
@@ -5301,6 +5284,55 @@ function probeExistingStandaloneServer(port: number, timeoutMs = 1200): Promise<
             req.destroy();
             resolve(null);
         });
+    });
+}
+
+function requestStandaloneDrain(
+    port: number,
+    token: string,
+    nextPort?: number,
+    timeoutMs = 1500
+): Promise<{ ok: boolean; closedImmediately?: boolean; draining?: boolean; activeTurnCount?: number } | null> {
+    if (!Number.isFinite(port) || port <= 0 || port > 65535) return Promise.resolve(null);
+    return new Promise((resolve) => {
+        const payload = JSON.stringify({ ...(nextPort ? { nextPort } : {}) });
+        const req = http.request(
+            {
+                hostname: '127.0.0.1',
+                port,
+                path: '/api/drain',
+                method: 'POST',
+                timeout: timeoutMs,
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(payload),
+                    'x-harmony-token': token,
+                },
+            },
+            (res) => {
+                let raw = '';
+                res.setEncoding('utf8');
+                res.on('data', (c) => {
+                    raw += c;
+                    if (raw.length > 16384) req.destroy();
+                });
+                res.on('end', () => {
+                    if (res.statusCode !== 200) return resolve(null);
+                    try {
+                        const parsed = JSON.parse(raw);
+                        resolve(parsed && parsed.ok === true ? parsed : null);
+                    } catch {
+                        resolve(null);
+                    }
+                });
+            }
+        );
+        req.on('error', () => resolve(null));
+        req.on('timeout', () => {
+            req.destroy();
+            resolve(null);
+        });
+        req.end(payload);
     });
 }
 
@@ -5357,6 +5389,22 @@ export async function startStandaloneDesktopServer(
     // hands back a resolved token path, only booleans and an unexpanded display form.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const devAuth = require('../devAuth') as typeof import('../devAuth');
+    const localBuildId = options.buildIdOverride || computeStandaloneBuildId(workspaceRoot);
+    const manifestVersion = readManifestVersion(workspaceRoot);
+    let activeTurnCount = 0;
+    let draining = false;
+    let nextDrainPort: number | undefined;
+    let closeServerRef: (() => Promise<void>) | undefined;
+
+    const beginActiveTurn = () => {
+        activeTurnCount += 1;
+    };
+    const endActiveTurn = () => {
+        activeTurnCount = Math.max(0, activeTurnCount - 1);
+        if (draining && activeTurnCount === 0 && closeServerRef) {
+            setImmediate(() => { void closeServerRef?.(); });
+        }
+    };
 
     const server = http.createServer(async (req, res) => {
         try {
@@ -5388,9 +5436,12 @@ export async function startStandaloneDesktopServer(
                     mode: 'standalone-desktop',
                     workspaceRoot,
                     toolCount,
-                    version: '0.4.17',
-                    buildId: computeStandaloneBuildId(workspaceRoot),
+                    version: manifestVersion,
+                    buildId: localBuildId,
                     hostColorKind: detectHostColorKind(),
+                    activeTurnCount,
+                    draining,
+                    ...(nextDrainPort ? { nextPort: nextDrainPort } : {}),
                 });
                 return;
             }
@@ -5454,6 +5505,34 @@ export async function startStandaloneDesktopServer(
                 }
             }
 
+            if (req.method === 'POST' && pathname === '/api/drain') {
+                const body = await readBody(req);
+                draining = true;
+                if (typeof body?.nextPort === 'number' && Number.isFinite(body.nextPort) && body.nextPort > 0) {
+                    nextDrainPort = body.nextPort;
+                }
+                if (activeTurnCount === 0) {
+                    sendJson(res, 200, {
+                        ok: true,
+                        closedImmediately: true,
+                        draining: true,
+                        activeTurnCount: 0,
+                        buildId: localBuildId,
+                    });
+                    setImmediate(() => { void closeServerRef?.(); });
+                    return;
+                }
+                sendJson(res, 200, {
+                    ok: true,
+                    closedImmediately: false,
+                    draining: true,
+                    activeTurnCount,
+                    ...(nextDrainPort ? { nextPort: nextDrainPort } : {}),
+                    buildId: localBuildId,
+                });
+                return;
+            }
+
             if (req.method === 'POST' && pathname === '/api/chat/stream') {
                 const body = await readBody(req);
                 const message = String(body?.message || '').trim();
@@ -5481,6 +5560,7 @@ export async function startStandaloneDesktopServer(
                 req.on('close', onDisconnect);
                 res.on('close', onDisconnect);
                 let streamedAnyDelta = false;
+                beginActiveTurn();
                 try {
                     writeSse('start', { workspaceRoot, provider: body?.provider || 'deepseek', tier: body?.tier || 'coding' });
                     const turn = await runStandaloneAgentChatTurn({
@@ -5510,6 +5590,7 @@ export async function startStandaloneDesktopServer(
                 } catch (sseErr: any) {
                     writeSse('error', { ok: false, error: sseErr?.message ?? String(sseErr) });
                 } finally {
+                    endActiveTurn();
                     turnCts.dispose();
                     if (!res.writableEnded) res.end();
                 }
@@ -5658,6 +5739,41 @@ export async function startStandaloneDesktopServer(
                 return;
             }
 
+            if (req.method === 'POST' && pathname === '/api/turn/undo') {
+                const rawOrigin = String(req.headers.origin || '').trim();
+                if (rawOrigin) {
+                    try {
+                        const parsedOrigin = new URL(rawOrigin);
+                        const isLoopback = parsedOrigin.protocol === 'http:' &&
+                            (parsedOrigin.hostname === '127.0.0.1' || parsedOrigin.hostname === 'localhost');
+                        if (!isLoopback) {
+                            sendJson(res, 403, { ok: false, error: 'Forbidden origin' });
+                            return;
+                        }
+                    } catch {
+                        sendJson(res, 403, { ok: false, error: 'Invalid origin' });
+                        return;
+                    }
+                }
+                const body = await readBody(req);
+                const capsuleId = String(body?.capsuleId ?? '').trim();
+                const { restoreTurnUndoCapsule } = require('../core/turnUndoCapsule') as typeof import('../core/turnUndoCapsule');
+                const result = await restoreTurnUndoCapsule(workspaceRoot, capsuleId);
+                try {
+                    const { recordRouteGuardEvent } = require('../costTracker') as typeof import('../costTracker');
+                    recordRouteGuardEvent(
+                        'vscode-lm',
+                        'native',
+                        'smooth-flow-undo',
+                        result.ok
+                            ? `Reverted Smooth Flow capsule ${capsuleId} (restored=${result.restored.length}, deleted=${result.deleted.length})`
+                            : `Failed Smooth Flow capsule undo ${capsuleId}: ${result.error}`
+                    );
+                } catch { /* best-effort */ }
+                sendJson(res, result.ok ? 200 : 400, result);
+                return;
+            }
+
             if (req.method === 'POST' && pathname === '/api/whisper') {
                 const body = await readBody(req);
                 const text = String(body?.text || '').trim();
@@ -5678,17 +5794,22 @@ export async function startStandaloneDesktopServer(
                     sendJson(res, 400, { ok: false, error: 'Missing chat message' });
                     return;
                 }
-                const turn = await runStandaloneAgentChatTurn({
-                    workspaceRoot,
-                    message,
-                    provider: body?.provider,
-                    tier: body?.tier,
-                    modelOverride: body?.modelOverride,
-                    prismId: body?.prismId,
-                    gemId: body?.gemId,
-                    history: Array.isArray(body?.history) ? body.history : undefined,
-                });
-                sendJson(res, 200, turn);
+                beginActiveTurn();
+                try {
+                    const turn = await runStandaloneAgentChatTurn({
+                        workspaceRoot,
+                        message,
+                        provider: body?.provider,
+                        tier: body?.tier,
+                        modelOverride: body?.modelOverride,
+                        prismId: body?.prismId,
+                        gemId: body?.gemId,
+                        history: Array.isArray(body?.history) ? body.history : undefined,
+                    });
+                    sendJson(res, 200, turn);
+                } finally {
+                    endActiveTurn();
+                }
                 return;
             }
 
@@ -5715,23 +5836,58 @@ export async function startStandaloneDesktopServer(
     });
 
     const requestedPort = options.port ?? (Number(process.env.HARMONY_DESKTOP_PORT) || 8789);
-    let reusedExisting = false;
-    try {
-        await new Promise<void>((resolve, reject) => {
+    const tryBindPort = (portToBind: number) =>
+        new Promise<void>((resolve, reject) => {
             const onErr = (err: NodeJS.ErrnoException) => reject(err);
             server.once('error', onErr);
-            server.listen(requestedPort, '127.0.0.1', () => {
+            server.listen(portToBind, '127.0.0.1', () => {
                 server.removeListener('error', onErr);
                 resolve();
             });
         });
+
+    let reusedExisting = false;
+    let drainedPreviousPort: number | undefined;
+    try {
+        await tryBindPort(requestedPort);
     } catch (listenErr: any) {
         if (listenErr && listenErr.code === 'EADDRINUSE' && requestedPort > 0) {
             const existing = await probeExistingStandaloneServer(requestedPort);
-            if (existing) {
+            if (!existing) {
+                throw new Error(`Port ${requestedPort} is already in use by a non-Harmony service.`);
+            }
+            const isSameHealthyBuild = existing.buildId === localBuildId && !existing.draining;
+            if (isSameHealthyBuild || options.disableRoundRobinSwap) {
                 reusedExisting = true;
             } else {
-                throw new Error(`Port ${requestedPort} is already in use by a non-Harmony service.`);
+                // Outdated or draining Harmony Studio slot detected!
+                // Perform zero-downtime drain handshake:
+                //  - If idle (activeTurnCount === 0), old server closes immediately and we reclaim requestedPort (:8789)!
+                //  - If busy mid-turn (activeTurnCount > 0), old server keeps streaming its active turn until done
+                //    while we bind the round-robin twin slot (:8790 or alternatePort) immediately!
+                const altPort = options.alternatePort ?? (requestedPort === 8789 ? 8790 : (requestedPort === 8790 ? 8789 : 0));
+                const drainRes = await requestStandaloneDrain(requestedPort, token, altPort > 0 ? altPort : undefined);
+                if (drainRes && drainRes.closedImmediately) {
+                    let boundReclaimed = false;
+                    for (let retry = 0; retry < 8; retry++) {
+                        await new Promise(r => setTimeout(r, 35));
+                        try {
+                            await tryBindPort(requestedPort);
+                            boundReclaimed = true;
+                            drainedPreviousPort = requestedPort;
+                            break;
+                        } catch { /* wait for OS port release */ }
+                    }
+                    if (!boundReclaimed) {
+                        await tryBindPort(altPort);
+                        drainedPreviousPort = requestedPort;
+                    }
+                } else if (drainRes && drainRes.draining) {
+                    await tryBindPort(altPort);
+                    drainedPreviousPort = requestedPort;
+                } else {
+                    reusedExisting = true;
+                }
             }
         } else {
             throw listenErr;
@@ -5749,26 +5905,36 @@ export async function startStandaloneDesktopServer(
     }
 
     let closed = false;
+    const closeImpl = () =>
+        new Promise<void>((resolve) => {
+            if (reusedExisting || closed) {
+                resolve();
+                return;
+            }
+            closed = true;
+            if (typeof (server as any).closeIdleConnections === 'function') {
+                try { (server as any).closeIdleConnections(); } catch { /* ignore */ }
+            }
+            if (!draining && typeof (server as any).closeAllConnections === 'function') {
+                try { (server as any).closeAllConnections(); } catch { /* ignore */ }
+            }
+            server.close(() => resolve());
+        });
+    closeServerRef = closeImpl;
+
     return {
         url,
         port: boundPort,
         workspaceRoot,
         token,
         toolCount,
+        buildId: localBuildId,
         reused: reusedExisting,
+        ...(drainedPreviousPort ? { drainedPreviousPort } : {}),
+        getActiveTurnCount: () => activeTurnCount,
+        isDraining: () => draining,
         server,
-        close: () =>
-            new Promise<void>((resolve) => {
-                if (reusedExisting || closed) {
-                    resolve();
-                    return;
-                }
-                closed = true;
-                if (typeof (server as any).closeAllConnections === 'function') {
-                    try { (server as any).closeAllConnections(); } catch { /* ignore */ }
-                }
-                server.close(() => resolve());
-            }),
+        close: closeImpl,
     };
 }
 
@@ -5869,6 +6035,22 @@ function attachStudioWebviewMessageHandler(webview: any, workspaceRoot: string, 
                 payload = await handleCollabStudioRoute(workspaceRoot, msg.method === 'GET' ? { action: 'list' } : body);
             } else if (route === '/api/prisms' || route === '/api/gems') {
                 payload = await handlePrismsStudioRoute(workspaceRoot, msg.method === 'GET' ? { action: 'list' } : body);
+            } else if (route === '/api/turn/undo') {
+                const capsuleId = String(body?.capsuleId ?? '').trim();
+                const { restoreTurnUndoCapsule } = require('../core/turnUndoCapsule') as typeof import('../core/turnUndoCapsule');
+                const result = await restoreTurnUndoCapsule(workspaceRoot, capsuleId);
+                try {
+                    const { recordRouteGuardEvent } = require('../costTracker') as typeof import('../costTracker');
+                    recordRouteGuardEvent(
+                        'vscode-lm',
+                        'native',
+                        'smooth-flow-undo',
+                        result.ok
+                            ? `Reverted Smooth Flow capsule ${capsuleId} (restored=${result.restored.length}, deleted=${result.deleted.length})`
+                            : `Failed Smooth Flow capsule undo ${capsuleId}: ${result.error}`
+                    );
+                } catch { /* best-effort */ }
+                payload = result;
             } else if (route === '/api/whisper') {
                 const text = String(body?.text || '').trim();
                 const whisperMod = require('../whisperInbox') as typeof import('../whisperInbox');

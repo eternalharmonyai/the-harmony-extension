@@ -35,11 +35,25 @@ const MODEL_MAX_TOKENS: Record<string, number> = {
     'claude-3.5-sonnet': 8192,
     'claude-3-opus': 4096,
     'claude-3-haiku': 4096,
+    'claude-fable-5-2': 131072,
     'claude-fable-5-1': 131072,
+    'claude-mythos-5-2': 131072,
+    'claude-mythos-5-1': 131072,
+    'claude-opus-5-6': 131072,
+    'claude-opus-5-5': 131072,
     'claude-opus-5': 131072,
+    'claude-sonnet-5-6': 131072,
+    'claude-sonnet-5-5': 131072,
     'claude-sonnet-5': 131072,
+    'claude-haiku-5-5': 131072,
     'claude-haiku-4-5-20251001': 65536,
+    'gpt-6.3-astra': 131072,
+    'gpt-6.2-astra': 131072,
     'gpt-6-astra': 131072,
+    'gpt-6.2-sol': 131072,
+    'gpt-6.1-sol': 131072,
+    'gpt-6.1-terra': 131072,
+    'gpt-6-luna': 131072,
     'gpt-5.6-sol': 131072,
     'gpt-5.6-terra': 131072,
     'gpt-5.6-luna': 131072,
@@ -48,15 +62,34 @@ const MODEL_MAX_TOKENS: Record<string, number> = {
     'gemini-2.0-flash': 8192,
     'gemini-3.7-flash': 65536,
     'gemini-3.8-flash': 65536,
+    'gemini-helium': 65536,
+    'gemini-4-helium': 65536,
     'gemini-4-hydrogen': 65536,
     'gemini-4-neon': 65536,
     'gemini-4-carbon': 65536,
     'gemini-4-argon': 65536,
+    'qwen4-max': 131072,
+    'qwen4-35b-a3b': 131072,
+    'qwen3.8-max': 65536,
+    'qwen3.8-flash': 65536,
+    'qwen3.7-plus': 65536,
+    'qwen3.7-flash': 65536,
+    'qwen3-coder-plus': 65536,
     'qwen-max': 8192,
     'qwen-plus': 8192,
     'qwen-turbo': 8192,
+    'kimi-k3.2-flash': 65536,
+    'moonshotai/kimi-k3.2-flash': 65536,
+    'kimi-k3.1-pro': 131072,
+    'kimi-k3': 131072,
+    'k3': 131072,
+    'kimi-k2.7-code': 65536,
+    'kimi-k2.6': 65536,
     'kimi-latest': 8192,
+    'hy4.1-flash': 65536,
+    'tencent/hy4.1-flash': 65536,
     'hy3-preview': 8192,
+    'glm-5.4': 131072,
     'glm-5.1': 131072,
     'glm-5.2': 131072,
     'glm-5.3': 131072,
@@ -185,16 +218,16 @@ export const PROVIDER_DEFAULTS: Record<ProviderId, ProviderTierMap> = {
         coding: 'deepseek-flash'
     },
     alibaba: {
-        light: 'qwen3.7-flash',
+        light: 'qwen3.8-flash',
         mid: 'qwen3.7-plus',
-        heavy: 'qwen3.8-max',
+        heavy: 'qwen4-max',
         coding: 'qwen3-coder-plus'
     },
     moonshot: {
         light: 'kimi-k2.6',
         mid: 'kimi-k2.7-code',
-        heavy: 'kimi-k3',
-        coding: 'kimi-k3'
+        heavy: 'kimi-k3.1-pro',
+        coding: 'kimi-k3.1-pro'
     },
     kimiCode: {
         light: 'kimi-for-coding',
@@ -210,10 +243,10 @@ export const PROVIDER_DEFAULTS: Record<ProviderId, ProviderTierMap> = {
     },
     gemini: {
         light: 'gemini-3.8-flash',
-        mid: 'gemini-3.8-flash',
-        heavy: 'gemini-3.1-pro-preview',
-        premium: 'gemini-4-argon',
-        coding: 'gemini-3.8-flash'
+        mid: 'gemini-helium',
+        heavy: 'gemini-4-neon',
+        premium: 'gemini-4-carbon',
+        coding: 'gemini-helium'
     },
     openrouter: {
         light: 'tencent/hy3-preview',
@@ -222,30 +255,30 @@ export const PROVIDER_DEFAULTS: Record<ProviderId, ProviderTierMap> = {
         coding: 'tencent/hy3-preview'
     },
     openai: {
-        light: 'gpt-5.6-luna',
-        mid: 'gpt-5.6-terra',
-        heavy: 'gpt-5.6-sol',
-        premium: 'gpt-6-astra',
-        coding: 'gpt-5.6-sol'
+        light: 'gpt-6-luna',
+        mid: 'gpt-6.1-terra',
+        heavy: 'gpt-6.2-sol',
+        premium: 'gpt-6.3-astra',
+        coding: 'gpt-6.2-sol'
     },
     claude: {
-        light: 'claude-haiku-4-5-20251001',
-        mid: 'claude-sonnet-5',
-        heavy: 'claude-opus-5',
-        premium: 'claude-fable-5-1',
-        coding: 'claude-opus-5'
+        light: 'claude-haiku-5-5',
+        mid: 'claude-sonnet-5-6',
+        heavy: 'claude-opus-5-6',
+        premium: 'claude-fable-5-2',
+        coding: 'claude-opus-5-6'
     },
     zhipu: {
         light: 'glm-5.1',
         mid: 'glm-5.2',
-        heavy: 'glm-5.3',
-        coding: 'glm-5.3'
+        heavy: 'glm-5.4',
+        coding: 'glm-5.4'
     },
     'zhipu-coding': {
         light: 'glm-5.2',
         mid: 'glm-5.2',
-        heavy: 'glm-5.3',
-        coding: 'glm-5.3'
+        heavy: 'glm-5.4',
+        coding: 'glm-5.4'
     },
     doubao: {
         light: 'doubao-seed-2-1-turbo',
@@ -392,7 +425,8 @@ export function resolveGeminiGenerateContentRequest(
 ): { url: string; headers: Record<string, string>; backend: ProviderEndpointProfile } {
     const cfg = vscode.workspace.getConfiguration('harmony');
     const profile = configuredEndpointProfile('gemini.endpointProfile', 'ai-studio', ['ai-studio', 'vertex', 'custom']);
-    const modelId = model.trim().replace(/^models\//, '');
+    const rawModelId = model.trim().replace(/^models\//, '');
+    const modelId = /^(gemini-4-helium|gemini4helium|g4-helium|helium)$/i.test(rawModelId) ? 'gemini-helium' : rawModelId;
     const query = sse ? '?alt=sse' : '';
     const rawTrimmed = apiKey.trim();
     const trimmedKey = rawTrimmed === VERTEX_AUTH_SENTINEL ? '' : rawTrimmed;
@@ -491,7 +525,8 @@ export async function resolveGeminiGenerateContentRequestAsync(
     }
     const cfg = vscode.workspace.getConfiguration('harmony');
     const allowDedicatedVmEndpoints = cfg.get<boolean>('gemini.allowDedicatedVmEndpoints') === true;
-    const modelId = model.trim().replace(/^models\//, '');
+    const rawModelId = model.trim().replace(/^models\//, '');
+    const modelId = /^(gemini-4-helium|gemini4helium|g4-helium|helium)$/i.test(rawModelId) ? 'gemini-helium' : rawModelId;
     const dotenv = await readWorkspaceDotenv();
     const proxyOpts = getVscodeHttpProxyOptions();
     const vertexAuth = await resolveVertexAuthAsync({
@@ -526,6 +561,8 @@ export async function resolveGeminiOpenAiCompatRequestAsync(
     apiKey: string,
     options?: { bypassVertexCache?: boolean }
 ): Promise<{ baseUrl: string; bearerToken: string; model: string; backend: ProviderEndpointProfile } | undefined> {
+    const rawModelId = model.trim().replace(/^models\//, '');
+    const canonicalModel = /^(gemini-4-helium|gemini4helium|g4-helium|helium)$/i.test(rawModelId) ? 'gemini-helium' : rawModelId;
     const profile = configuredEndpointProfile('gemini.endpointProfile', 'ai-studio', ['ai-studio', 'vertex', 'custom']);
     if (profile !== 'vertex') {
         const trimmed = apiKey.trim() === VERTEX_AUTH_SENTINEL ? '' : apiKey.trim();
@@ -536,7 +573,7 @@ export async function resolveGeminiOpenAiCompatRequestAsync(
         return {
             baseUrl,
             bearerToken: trimmed,
-            model,
+            model: canonicalModel,
             backend: profile,
         };
     }
@@ -552,10 +589,10 @@ export async function resolveGeminiOpenAiCompatRequestAsync(
         bypassCache: options?.bypassVertexCache,
         ...proxyOpts,
         onGuardEvent: (reason) => {
-            try { recordRouteGuardEvent('gemini', 'coding', model, reason); } catch { /* best-effort */ }
+            try { recordRouteGuardEvent('gemini', 'coding', canonicalModel, reason); } catch { /* best-effort */ }
         },
     });
-    const compat = buildVertexOpenAiCompatEndpoint(model, vertexAuth, { allowDedicatedVmEndpoints });
+    const compat = buildVertexOpenAiCompatEndpoint(canonicalModel, vertexAuth, { allowDedicatedVmEndpoints });
     if (!compat) return undefined;
     return {
         ...compat,
@@ -1495,10 +1532,19 @@ async function openaiCompat(
             temperature: temperature ?? 0.3,
             stream: true
         };
-        // K3 models use reasoning_effort instead of temperature (low/high/max are all valid)
-        if (model === 'kimi-k3' || model === 'k3') {
+        // Models that reject or penalize explicit sampling parameters (`temperature`):
+        // - K3 / K3.1 / K3.2 models use reasoning_effort instead of temperature
+        //   (per Moonshot K3.2 Flash docs, avoid 'max' by default on K3.2 Flash to prevent over-long CoT; use 'medium')
+        // - OpenAI GPT-6 / o-series reasoning models reject temperature with HTTP 400
+        // - GLM 5.4 and Qwen 4 reasoning models use reasoning_effort
+        if (/kimi-k3\.2-flash/i.test(model)) {
+            delete body.temperature;
+            body.reasoning_effort = 'medium';
+        } else if (/^(kimi-k3|k3)(\b|[-_.])/i.test(model)) {
             delete body.temperature;
             body.reasoning_effort = 'max';
+        } else if (/^(gpt-6|o[134]\b|glm-5\.4|qwen4)/i.test(model) || /kimi-k2\.7/i.test(model)) {
+            delete body.temperature;
         }
         // DeepSeek thinking mode exposes a documented effort control (low/high/max).
         // Model-gated: only the V4 thinking models accept reasoning_effort.
@@ -1608,21 +1654,38 @@ async function anthropicCall(
     const thinkingEnabled = cfg.get<boolean>('claude.enableThinking') ?? false;
     const thinkingBudget = Math.max(1000, Math.min(32000, cfg.get<number>('claude.thinkingBudgetTokens') ?? 4000));
 
-    // Thinking config is model-specific (Claude Models reference):
-    //   - Fable 5.1: adaptive thinking is ALWAYS on — reject any explicit `thinking`.
-    //   - Opus 5 / Sonnet 5: adaptive — `{type:'disabled'}` accepted, but
-    //     `budget_tokens` is removed/rejected; enable via `{type:'adaptive'}`.
-    //   - Haiku 4.5 + legacy: extended thinking via `budget_tokens`, or explicit disabled.
+    // Thinking config is model-specific (Anthropic Claude Platform Docs Dec 2026):
+    //   - Always-on adaptive (Fable 5.x, Mythos 5.x, Opus 5.5/5.6, Sonnet 5.5/5.6):
+    //     `{type:'disabled'}` and `budget_tokens` both return HTTP 400 — omit `thinking`
+    //     so the model uses its native adaptive thinking (or pass `{type:'adaptive'}` if explicitly enabled on 5.0).
+    //   - Claude 5.0 (Opus 5 / Sonnet 5) & Haiku 5.5: adaptive thinking (`budget_tokens` rejected with 400).
+    //     Haiku 5.5 and 5.0 accept `{type:'adaptive'}` when enabled, or omit when disabled.
+    //   - Haiku 4.5 + legacy Claude 3.7/4.x: extended thinking via `budget_tokens`, or explicit disabled.
     const modelLower = model.toLowerCase();
-    const isFable = modelLower.includes('fable-5-1');
-    const isClaude5Family = modelLower.includes('opus-5') || modelLower.includes('sonnet-5') || isFable;
-    const usesBudgetThinking = !isClaude5Family; // Haiku 4.5 + legacy models
+    const isAlwaysOnAdaptive =
+        modelLower.includes('fable-5') ||
+        modelLower.includes('mythos-5') ||
+        modelLower.includes('opus-5-5') ||
+        modelLower.includes('opus-5.5') ||
+        modelLower.includes('opus-5-6') ||
+        modelLower.includes('opus-5.6') ||
+        modelLower.includes('sonnet-5-5') ||
+        modelLower.includes('sonnet-5.5') ||
+        modelLower.includes('sonnet-5-6') ||
+        modelLower.includes('sonnet-5.6');
+    const isAdaptiveCapableNoBudget =
+        isAlwaysOnAdaptive ||
+        modelLower.includes('opus-5') ||
+        modelLower.includes('sonnet-5') ||
+        modelLower.includes('haiku-5-5') ||
+        modelLower.includes('haiku-5.5');
+    const usesBudgetThinking = !isAdaptiveCapableNoBudget; // Haiku 4.5 + legacy models
 
     let thinkingParam: { type: string; budget_tokens?: number } | undefined;
-    if (isFable) {
-        thinkingParam = undefined; // always-on adaptive — no explicit config
-    } else if (isClaude5Family) {
-        thinkingParam = thinkingEnabled ? { type: 'adaptive' } : { type: 'disabled' };
+    if (isAlwaysOnAdaptive) {
+        thinkingParam = undefined; // always-on adaptive — `{type:'disabled'}` returns HTTP 400
+    } else if (isAdaptiveCapableNoBudget) {
+        thinkingParam = thinkingEnabled ? { type: 'adaptive' } : undefined;
     } else {
         thinkingParam = thinkingEnabled
             ? { type: 'enabled', budget_tokens: thinkingBudget }
@@ -2005,7 +2068,7 @@ export async function discoverModels(
                     }
                 } catch { /* fall through to curated Gemini list */ }
                 return [
-                    'gemini-4-argon',
+                    'gemini-helium',
                     'gemini-4-carbon',
                     'gemini-4-neon',
                     'gemini-4-hydrogen',
@@ -2014,7 +2077,8 @@ export async function discoverModels(
                     'gemini-3.6-flash',
                     'gemini-3.5-flash',
                     'gemini-3.1-flash-lite',
-                    'gemini-3.1-pro-preview'
+                    'gemini-3.1-pro-preview',
+                    'gemini-4-argon'
                 ];
             }
             case 'openrouter': {

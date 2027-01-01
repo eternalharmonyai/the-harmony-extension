@@ -131,12 +131,27 @@ const GEMINI_ENDPOINT_OPTIONS: StudioSettingOption[] = [
     { value: 'custom', label: 'Custom Gemini / Vertex URL' },
 ];
 
+const EXPERIENCE_MODE_OPTIONS: StudioSettingOption[] = [
+    { value: 'guided', label: '🛡️ Guided (Confirm every write & command)' },
+    { value: 'balanced', label: '⚖️ Balanced (Auto read-fanout, confirm writes)' },
+    { value: 'smooth', label: '🌊 Smooth Flow (Auto-snapshot local edits + 1-click Undo, confirm only Red blast-radius)' },
+];
+
 /**
  * The curated set exposed by every Studio surface. Deliberately small: these are
  * the keys a person actually changes mid-session. Adding a key here is the only
  * way to make it reachable from the panel, which keeps the write surface audited.
  */
 export const STUDIO_SETTINGS: StudioSettingSpec[] = [
+    {
+        key: 'experience.mode',
+        type: 'enum',
+        group: 'Experience',
+        label: 'Experience Mode (Guided / Balanced / Smooth Flow)',
+        description: 'Guided confirms every mutation. Balanced pre-approves read-only Collaborator fan-out. Smooth Flow auto-snapshots workspace edits with 1-click Undo Turn and pauses only on Red-zone blast-radius actions (git push, destructive commands, secrets).',
+        options: EXPERIENCE_MODE_OPTIONS,
+        default: 'guided',
+    },
     {
         key: 'modelProvider',
         type: 'enum',
@@ -557,6 +572,11 @@ export async function writeStudioSetting(
         if (coupled) {
             mirror['harmony.orchestrateMode.enabled'] = coupled.orchestrateEnabled;
             mirror['harmony.orchestrateMode.fleetEnabled'] = coupled.fleetEnabled;
+        } else if (trimmedKey === 'experience.mode') {
+            mirror['harmony.experience.mode'] = coerced.value;
+            if (coerced.value === 'smooth' || coerced.value === 'balanced') {
+                mirror['harmony.orchestrateMode.enabled'] = true;
+            }
         } else {
             mirror[`harmony.${trimmedKey}`] = coerced.value;
         }
@@ -569,6 +589,14 @@ export async function writeStudioSetting(
                 if (coupled) {
                     await hostCfg.update('orchestrateMode.enabled', coupled.orchestrateEnabled);
                     await hostCfg.update('orchestrateMode.fleetEnabled', coupled.fleetEnabled);
+                } else if (trimmedKey === 'experience.mode') {
+                    await hostCfg.update('experience.mode', coerced.value);
+                    if (coerced.value === 'smooth') {
+                        await hostCfg.update('orchestrateMode.enabled', true);
+                        await hostCfg.update('checkpointMode', false);
+                    } else if (coerced.value === 'balanced') {
+                        await hostCfg.update('orchestrateMode.enabled', true);
+                    }
                 } else {
                     await hostCfg.update(trimmedKey, coerced.value);
                 }

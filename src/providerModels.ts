@@ -63,15 +63,18 @@ export interface ProviderDisplayMeta {
 // QuickPick, and any other surface that needs a human-readable name.
 
 const DEEPSEEK_MODELS: ModelMeta[] = [
-    { id: 'deepseek-flash', label: 'deepseek-flash (V4.1, fast, thinking ON)', labelZh: 'deepseek-flash（V4.1，快速，支持思考）', aliases: ['flash', 'v4-flash', 'flash-4.1', 'v4.1-flash'], detail: 'DeepSeek V4.1 Flash — newest fast route. Surpasses V4 Pro on performance/cost/speed. Uses your DeepSeek API key.' },
-    { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash (legacy)', labelZh: 'deepseek-v4-flash（旧版）', aliases: ['v4-flash-legacy'], detail: 'Legacy Flash model name. Hidden from the dropdown; still selectable.', featured: false },
-    { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro (most capable)', labelZh: 'deepseek-v4-pro（综合最强）', aliases: ['pro', 'v4-pro'], detail: 'Most capable DeepSeek route. Uses your DeepSeek API key, independent of Copilot plan limits.' },
-    { id: 'deepseek-v4-flash-vision-exp', label: 'deepseek-v4-flash-vision-exp (vision, experimental)', labelZh: 'deepseek-v4-flash-vision-exp（视觉，实验）', aliases: ['vision', 'v4-vision'], detail: 'Experimental multimodal flash — image + text + tools. Uses your DeepSeek API key.' },
+    { id: 'deepseek-flash', label: 'deepseek-flash (V4.1, fast, multimodal, thinking ON)', labelZh: 'deepseek-flash（V4.1，快速，多模态，支持思考）', aliases: ['flash', 'v4-flash', 'flash-4.1', 'v4.1-flash', 'vision', 'v4-vision'], detail: 'DeepSeek V4.1 Flash (V4.1-Flash-1214) — canonical fast text, vision, and agentic route. Surpasses V4 Pro on performance/cost/speed. Uses your DeepSeek API key.' },
+    { id: 'deepseek-v4-flash', label: 'deepseek-v4-flash (legacy)', labelZh: 'deepseek-v4-flash（旧版）', aliases: ['v4-flash-legacy'], detail: 'Legacy Flash model name (served by V4.1 Flash). Hidden from the dropdown; still selectable.', featured: false },
+    { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro (most capable)', labelZh: 'deepseek-v4-pro（综合最强）', aliases: ['pro', 'v4-pro'], detail: 'Most capable DeepSeek route (text-only). Uses your DeepSeek API key, independent of Copilot plan limits.' },
+    { id: 'deepseek-v4-flash-vision-exp', label: 'deepseek-v4-flash-vision-exp (legacy, retired)', labelZh: 'deepseek-v4-flash-vision-exp（旧版，已退役）', aliases: ['v4-vision-legacy'], detail: 'Retired experimental multimodal alias (served by DeepSeek V4.1 Flash). Hidden from the dropdown; use deepseek-flash instead.', featured: false },
 ];
 
 const ALIBABA_MODELS: ModelMeta[] = [
-    { id: 'qwen3.8-max', label: 'qwen3.8-max (flagship, multimodal)', labelZh: 'qwen3.8-max（旗舰，多模态）', aliases: ['qwen-max', 'qwen-max-latest'], detail: 'Alibaba Qwen 3.8 flagship — text and vision capable. Higher-capability route for hard turns. Pricing is materially higher; use deliberately.' },
-    { id: 'qwen3.7-flash', label: 'qwen3.7-flash (fast, cheap)', labelZh: 'qwen3.7-flash（轻量高效）', aliases: ['qwen-flash', 'qwen-turbo', 'qwen-turbo-latest'], detail: 'Fast low-cost Alibaba text route. Curated flash-equivalent primary option.' },
+    { id: 'qwen4-max', label: 'qwen4-max (Qwen 4 flagship, reasoning & coding)', labelZh: 'qwen4-max（千问 4 旗舰，深度推理与编程）', aliases: ['qwen-max', 'qwen-max-latest', 'qwen4'], detail: 'Alibaba Qwen 4 Max flagship — 131K output budget and dial-controlled reasoning effort. Uses your Alibaba / Qwen API key.' },
+    { id: 'qwen3.8-flash', label: 'qwen3.8-flash (1M context, fast multimodal)', labelZh: 'qwen3.8-flash（1M 上下文，极速多模态）', aliases: ['qwen-flash', 'qwen-turbo', 'qwen-turbo-latest'], detail: 'Alibaba Qwen 3.8 Flash (Dec 2026 global GA) — native 1M context window, fast multimodal reasoning & coding. Uses your Alibaba / Qwen API key.' },
+    { id: 'qwen4-35b-a3b', label: 'qwen4-35b-a3b (Qwen 4 MoE, fast & efficient)', labelZh: 'qwen4-35b-a3b（千问 4 MoE，高速高性价比）', aliases: ['qwen4-moe'], detail: 'Qwen 4 35B-A3B MoE — fast, cost-efficient reasoning and coding route. Uses your Alibaba / Qwen API key.' },
+    { id: 'qwen3.8-max', label: 'qwen3.8-max (multimodal flagship)', labelZh: 'qwen3.8-max（多模态旗舰）', aliases: ['qwen3.8'], detail: 'Alibaba Qwen 3.8 flagship — text and vision capable. Higher-capability route for hard turns.' },
+    { id: 'qwen3.7-flash', label: 'qwen3.7-flash (fast, cheap)', labelZh: 'qwen3.7-flash（轻量高效）', detail: 'Fast low-cost Alibaba text route.' },
     { id: 'qwen3.7-plus', label: 'qwen3.7-plus (balanced mid)', labelZh: 'qwen3.7-plus（均衡实用）', aliases: ['qwen-plus'], detail: 'Balanced Alibaba route for general tasks.' },
     { id: 'qwen3-coder-plus', label: 'qwen3-coder-plus (coding specialist)', labelZh: 'qwen3-coder-plus（代码专精）', aliases: ['qwen', 'qwen-coder'], detail: 'Alibaba DashScope coding route. Uses your Alibaba / Qwen API key.' },
     { id: 'qwen3.6-flash', label: 'qwen3.6-flash (legacy light)', labelZh: 'qwen3.6-flash（上一代轻量）', detail: 'Previous-generation light route. Hidden from the dropdown; still selectable.', featured: false },
@@ -79,10 +82,12 @@ const ALIBABA_MODELS: ModelMeta[] = [
 ];
 
 const MOONSHOT_MODELS: ModelMeta[] = [
-    { id: 'kimi-k2.6', label: 'kimi-k2.6 (fast, general)', labelZh: 'kimi-k2.6（快速通用）', detail: 'Current Kimi multimodal/coding route with tool calls and 256k context. Uses your Moonshot / Kimi API key.' },
+    { id: 'kimi-k3.2-flash', label: 'kimi-k3.2-flash (K3.2 Flash — 1M multimodal, $0.30/$1.20)', labelZh: 'kimi-k3.2-flash（K3.2 Flash — 1M 多模态，$0.30/$1.20）', aliases: ['kimi-k3.2', 'k3.2-flash', 'kimi-flash'], detail: 'Moonshot Kimi K3.2 Flash (Dec 25, 2026) — first Flash model in the Kimi lineup: 1M context, native image/video input, tool calling, and tunable reasoning_effort ($0.30/$1.20). Note: if direct Moonshot CN platform requires enterprise allowlist on your account, route via OpenRouter (moonshotai/kimi-k3.2-flash).' },
+    { id: 'kimi-k3.1-pro', label: 'kimi-k3.1-pro (K3.1 Pro flagship, agentic)', labelZh: 'kimi-k3.1-pro（K3.1 Pro 旗舰，智能体专精）', aliases: ['kimi-k3.1', 'k3.1', 'kimi-latest'], detail: 'Moonshot Kimi K3.1 Pro — top open-weights agentic & coding flagship with reasoning_effort control. Uses your Moonshot / Kimi API key.' },
+    { id: 'kimi-k3', label: 'kimi-k3 (K3 flagship, 1M context)', labelZh: 'kimi-k3（K3 旗舰，1M 上下文）', aliases: ['kimi-k3'], detail: 'Kimi K3 flagship with 1M context and reasoning_effort:max. Uses your Moonshot API key.' },
     { id: 'kimi-k2.7-code', label: 'kimi-k2.7-code (coding, thinking ON)', labelZh: 'kimi-k2.7-code（代码专精，支持思考）', aliases: ['kimi', 'kimi-k2.7'], detail: 'Kimi coding model with thinking enabled. Uses your Moonshot API key.' },
     { id: 'kimi-k2.7-code-highspeed', label: 'kimi-k2.7-code-highspeed (6× faster)', labelZh: 'kimi-k2.7-code-highspeed（6倍极速）', detail: 'High-speed variant of Kimi K2.7 Code.' },
-    { id: 'kimi-k3', label: 'kimi-k3 (flagship, 1M context)', labelZh: 'kimi-k3（旗舰，1M 上下文）', aliases: ['kimi-k3', 'kimi-latest'], detail: 'Kimi K3 flagship with 1M context and reasoning_effort:max. Uses your Moonshot API key.' },
+    { id: 'kimi-k2.6', label: 'kimi-k2.6 (fast, general)', labelZh: 'kimi-k2.6（快速通用）', detail: 'Current Kimi multimodal/coding route with tool calls and 256k context. Uses your Moonshot / Kimi API key.' },
 ];
 
 const KIMICODE_MODELS: ModelMeta[] = [
@@ -93,30 +98,34 @@ const KIMICODE_MODELS: ModelMeta[] = [
 
 const TENCENT_MODELS: ModelMeta[] = [
     { id: 'hy3-preview', label: 'hy3-preview (flagship)', labelZh: 'hy3-preview（旗舰预览版）', aliases: ['hunyuan', 'hunyuan-lite', 'hunyuan-turbos', 'hunyuan-turbos-latest'] },
+    { id: 'hy4.1-flash', label: 'hy4.1-flash (Hy4.1 Flash — 1M multimodal, Dec 2026)', labelZh: 'hy4.1-flash（混元 4.1 Flash — 1M 多模态，2026.12）', aliases: ['hy4.1', 'hunyuan-4.1-flash'], detail: 'Tencent Hy4.1 Flash (Dec 24, 2026) — 12B active MoE open-weight multimodal reasoning model (1M context, 64K output, toggleable reasoning). Also available via OpenRouter as tencent/hy4.1-flash.' },
 ];
 
 const GEMINI_MODELS: ModelMeta[] = [
-    { id: 'gemini-4-argon', label: 'gemini-4-argon (frontier, very expensive)', labelZh: 'gemini-4-argon（前沿，超贵）', aliases: ['argon', 'gemini-4'], detail: 'Google frontier flagship for complex end-to-end work. Pairs with Context Shield & confirmation prompts. Uses your Gemini / Vertex AI key.' },
-    { id: 'gemini-4-carbon', label: 'gemini-4-carbon (frontier, very expensive)', labelZh: 'gemini-4-carbon（前沿，超贵）', aliases: ['carbon', 'g4-carbon'], detail: 'Google Gemini 4 Carbon — frontier flagship alongside Argon for deep reasoning and complex agentic work. Pairs with Context Shield & confirmation prompts. Uses your Gemini / Vertex AI key.' },
-    { id: 'gemini-4-neon', label: 'gemini-4-neon (frontier-level Pareto, fast & cost-efficient)', labelZh: 'gemini-4-neon（前沿帕累托旗舰，高速高性价比）', aliases: ['neon', 'g4-neon'], detail: 'Google Gemini 4 Neon — adapted from Carbon on the Pareto frontier for complex coding, analytical reasoning, and production agent workflows (1M context window limit, 64K per-step foreground output cap, best-effort implicit prefix caching ≥4096 tokens). Pairs with Context Shield. Uses your Gemini / Vertex AI key.' },
-    { id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen (Gemini 4 fast, high-efficiency)', labelZh: 'gemini-4-hydrogen（Gemini 4 极速高效）', aliases: ['hydrogen', 'g4-hydrogen'], detail: 'Google Gemini 4 Hydrogen — fast, high-efficiency multimodal & coding model. Pairs with Context Shield. Uses your Gemini / Vertex AI key.' },
-    { id: 'gemini-3.8-flash', label: 'gemini-3.8-flash (newest, fast, multimodal)', labelZh: 'gemini-3.8-flash（最新，快速，多模态）', aliases: ['gemini-3.8', 'g38'], detail: 'Google Gemini 3.8 Flash — newest release. Uses your Gemini API key.' },
-    { id: 'gemini-3.7-flash', label: 'gemini-3.7-flash (fast, multimodal)', labelZh: 'gemini-3.7-flash（快速，多模态）', aliases: ['gemini-3.7', 'g37'], detail: 'Google Gemini 3.7 Flash. Uses your Gemini API key.' },
+    { id: 'gemini-helium', label: 'gemini-helium (Gemini Helium — 2× faster coding & parallel subagents)', labelZh: 'gemini-helium（Gemini Helium — 2倍极速编程与并行子智能体）', aliases: ['helium', 'gemini-4-helium', 'g4-helium'], detail: 'Google Gemini Helium (GA Dec 2026) — 1M unified context, 64K default output, 5 thinking levels (minimal..xhigh), Free & Paid ($1.50/$7.50, 95% cache read discount). Succeeds Hydrogen for high-volume coding & parallel subagents. Uses your Gemini / Vertex AI key.' },
+    { id: 'gemini-4-carbon', label: 'gemini-4-carbon (frontier flagship, very expensive)', labelZh: 'gemini-4-carbon（前沿旗舰，超贵）', aliases: ['carbon', 'g4-carbon', 'gemini-4'], detail: 'Google Gemini 4 Carbon — strongest Gemini reasoning flagship ($4/$20, 1M context) for complex software engineering, science, and autonomous agents. Pairs with Context Shield & confirmation prompts. Uses your Gemini / Vertex AI key.' },
+    { id: 'gemini-4-neon', label: 'gemini-4-neon (frontier-level Pareto, fast & cost-efficient)', labelZh: 'gemini-4-neon（前沿帕累托旗舰，高速高性价比）', aliases: ['neon', 'g4-neon'], detail: 'Google Gemini 4 Neon ($3/$15) — Pareto-frontier intelligence with fast task completion across complex coding, reasoning, and long-running agent workflows (1M context, 64K step output cap). Pairs with Context Shield. Uses your Gemini / Vertex AI key.' },
+    { id: 'gemini-4-argon', label: 'gemini-4-argon (Gemini 4 Argon — Vertex AI & existing projects; AI Studio routes to Carbon)', labelZh: 'gemini-4-argon（Gemini 4 Argon — Vertex AI 与现有项目可用；AI Studio 自动路由至 Carbon）', aliases: ['argon', 'g4-argon'], detail: 'Google Gemini 4 Argon — active on Google Cloud / Vertex AI and existing Gemini API projects (note: Google AI Studio deprecated direct Argon selection on Dec 15, 2026 and auto-routes AI Studio calls to gemini-4-carbon; brand-new AI Studio projects should select gemini-4-carbon or gemini-4-neon). Uses your Gemini / Vertex AI key.' },
+    { id: 'gemini-4-hydrogen', label: 'gemini-4-hydrogen (Gemini 4 fast, succeeded by Helium)', labelZh: 'gemini-4-hydrogen（Gemini 4 快速版，已被 Helium 接替）', aliases: ['hydrogen', 'g4-hydrogen'], detail: 'Google Gemini 4 Hydrogen — fast multimodal & coding model (Google recommends upgrading to gemini-helium for 2× faster coding and 40%+ fewer thinking tokens). Uses your Gemini / Vertex AI key.' },
+    { id: 'gemini-3.8-flash', label: 'gemini-3.8-flash (stable Flash, multimodal)', labelZh: 'gemini-3.8-flash（稳定版 Flash，多模态）', aliases: ['gemini-3.8', 'g38'], detail: 'Google Gemini 3.8 Flash — stable Flash route. Uses your Gemini API key.' },
+    { id: 'gemini-3.7-flash', label: 'gemini-3.7-flash (fast, multimodal)', labelZh: 'gemini-3.7-flash（快速，多模态）', aliases: ['gemini-3.7', 'g37'], detail: 'Google Gemini 3.7 Flash. Uses your Gemini API key.', featured: false },
     { id: 'gemini-3.6-flash', label: 'gemini-3.6-flash (fast, multimodal)', labelZh: 'gemini-3.6-flash（快速，多模态）', aliases: ['gemini-3.6', 'g36'], detail: 'Google Gemini 3.6 Flash. Uses your Gemini API key.' },
-    { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash (fast, multimodal)', labelZh: 'gemini-3.5-flash（快速，多模态）', aliases: ['gemini', 'gemini-3.5'], detail: 'Google Gemini 3.5 Flash via OpenAI-compatible endpoint. Uses your Gemini API key.' },
+    { id: 'gemini-3.5-flash', label: 'gemini-3.5-flash (legacy Flash)', labelZh: 'gemini-3.5-flash（旧版 Flash）', aliases: ['gemini', 'gemini-3.5'], detail: 'Google Gemini 3.5 Flash. Hidden from dropdown; still selectable.', featured: false },
     { id: 'gemini-3.1-flash-lite', label: 'gemini-3.1-flash-lite (lightest, cheapest)', labelZh: 'gemini-3.1-flash-lite（最轻量）', aliases: ['gemini-lite', 'glite'], detail: 'Lightest Gemini model for routine tasks.' },
-    { id: 'gemini-3.1-pro-preview', label: 'gemini-3.1-pro-preview (most capable)', labelZh: 'gemini-3.1-pro-preview（综合最强）', aliases: ['gemini-pro', 'gpro'], detail: 'Most capable Gemini Pro model.' },
+    { id: 'gemini-3.1-pro-preview', label: 'gemini-3.1-pro-preview (legacy 3.1 Pro)', labelZh: 'gemini-3.1-pro-preview（旧版 3.1 Pro）', aliases: ['gemini-pro', 'gpro'], detail: 'Gemini 3.1 Pro preview. Hidden from dropdown; still selectable.', featured: false },
 ];
 
 const ZHIPU_MODELS: ModelMeta[] = [
-    { id: 'glm-5.1', label: 'glm-5.1 (fast, light)', labelZh: 'glm-5.1（快速轻量）' },
-    { id: 'glm-5.2', label: 'glm-5.2 (balanced, capable)', labelZh: 'glm-5.2（均衡强大）', aliases: ['glm', 'zhipu'] },
+    { id: 'glm-5.4', label: 'glm-5.4 (newest flagship, heavy/coding)', labelZh: 'glm-5.4（最新旗舰，深度推理/编程）', aliases: ['glm-5.4', 'glm5.4'], detail: 'GLM 5.4 flagship (Dec 2026) with reasoning_effort (low/high/max) for complex agentic coding and reasoning. Uses your Zhipu API key.' },
     { id: 'glm-5.3', label: 'glm-5.3 (flagship, heavy/coding)', labelZh: 'glm-5.3（旗舰，重推理/编程）', aliases: ['glm-5.3', 'glm5.3'], detail: 'GLM 5.3 flagship for heavy reasoning and coding. Uses your Zhipu API key.' },
     { id: 'glm-5.3-flash', label: 'glm-5.3-flash (fast, 1M context, multimodal)', labelZh: 'glm-5.3-flash（快速，1M 上下文，多模态）', aliases: ['glm-5.3-flash'], detail: 'GLM-5.3-Flash: 1M-token context, native multimodal (images/videos/files), thinking always on. Fast and cost-efficient. Uses your Zhipu API key.' },
+    { id: 'glm-5.2', label: 'glm-5.2 (balanced, capable)', labelZh: 'glm-5.2（均衡强大）', aliases: ['glm', 'zhipu'] },
+    { id: 'glm-5.1', label: 'glm-5.1 (fast, light)', labelZh: 'glm-5.1（快速轻量）' },
     { id: 'glm-4-plus', label: 'glm-4-plus (legacy flagship, heavy)', labelZh: 'glm-4-plus（上一代旗舰）', aliases: ['glm-4', 'zhipu-4'], detail: 'Older GLM flagship. Available in the model selector; hidden from the dropdown.', featured: false },
 ];
 
 const ZHIPU_CODING_MODELS: ModelMeta[] = [
+    { id: 'glm-5.4', label: 'glm-5.4 (newest coding flagship)', labelZh: 'glm-5.4（最新编程旗舰）' },
     { id: 'glm-5.3', label: 'glm-5.3 (coding flagship)', labelZh: 'glm-5.3（编程旗舰）' },
     { id: 'glm-5.3-flash', label: 'glm-5.3-flash (coding plan, 3x quota)', labelZh: 'glm-5.3-flash（编程套餐，3 倍额度）' },
     { id: 'glm-5.2', label: 'glm-5.2 (coding plan, cost-efficient)', labelZh: 'glm-5.2（代码优选，高性价比）' },
@@ -124,23 +133,36 @@ const ZHIPU_CODING_MODELS: ModelMeta[] = [
 ];
 
 const OPENAI_MODELS: ModelMeta[] = [
-    { id: 'gpt-6-astra', label: 'gpt-6-astra (frontier, very expensive)', labelZh: 'gpt-6-astra（前沿，超贵）', aliases: ['astra', 'gpt-6'], detail: 'OpenAI frontier flagship for the hardest end-to-end work. Uses your OpenAI API key.' },
-    { id: 'gpt-5.6-sol', label: 'gpt-5.6-sol (flagship heavy/coding)', labelZh: 'gpt-5.6-sol（旗舰，重推理/编程）', aliases: ['gpt-5.6', 'sol', 'gpt'], detail: 'OpenAI flagship for complex professional + coding work (alias gpt-5.6). Uses your OpenAI API key.' },
-    { id: 'gpt-5.6-terra', label: 'gpt-5.6-terra (balanced mid)', labelZh: 'gpt-5.6-terra（均衡实用）', aliases: ['terra'], detail: 'Balanced intelligence and cost. Uses your OpenAI API key.' },
-    { id: 'gpt-5.6-luna', label: 'gpt-5.6-luna (light, cheap)', labelZh: 'gpt-5.6-luna（轻量，便宜）', aliases: ['luna', 'openai'], detail: 'Cost-sensitive lightweight tier. Uses your OpenAI API key.' },
+    { id: 'gpt-6.3-astra', label: 'gpt-6.3-astra (frontier flagship, very expensive)', labelZh: 'gpt-6.3-astra（最新前沿旗舰，超贵）', aliases: ['astra', 'gpt-6', 'gpt-6.3'], detail: 'OpenAI gpt-6.3-astra ($8/$40, 1.05M context, 128K max output) — newest frontier flagship for complex reasoning and coding. Uses your OpenAI API key.' },
+    { id: 'gpt-6.2-sol', label: 'gpt-6.2-sol (flagship coding & agents)', labelZh: 'gpt-6.2-sol（旗舰编程与智能体）', aliases: ['sol', 'gpt', 'gpt-6.2'], detail: 'OpenAI GPT-6.2 Sol ($2/$10, 1.05M context, 128K max output) — go-to flagship workhorse for coding and production agents. Uses your OpenAI API key.' },
+    { id: 'gpt-6.1-terra', label: 'gpt-6.1-terra (fast balanced mid)', labelZh: 'gpt-6.1-terra（快速均衡实用）', aliases: ['terra', 'gpt-6.1'], detail: 'OpenAI GPT-6.1 Terra ($1/$5, 1.05M context) — fast, efficient visual reasoning and writing. Uses your OpenAI API key.' },
+    { id: 'gpt-6-luna', label: 'gpt-6-luna (ultra-cheap light, $0.10/$0.50)', labelZh: 'gpt-6-luna（超低成本轻量级）', aliases: ['luna', 'openai'], detail: 'OpenAI GPT-6 Luna ($0.10/$0.50, 1.05M context) — most efficient OpenAI model for high-volume tasks. Uses your OpenAI API key.' },
+    { id: 'gpt-6-astra', label: 'gpt-6-astra (previous 6.0 frontier)', labelZh: 'gpt-6-astra（上一代 6.0 前沿）', detail: 'Superseded by cheaper & stronger gpt-6.3-astra. Hidden from dropdown; still selectable.', featured: false },
+    { id: 'gpt-5.6-sol', label: 'gpt-5.6-sol (previous 5.6 heavy/coding)', labelZh: 'gpt-5.6-sol（上一代 5.6 编程旗舰）', aliases: ['gpt-5.6'], detail: 'Previous-generation 5.6 Sol. Hidden from dropdown; still selectable.', featured: false },
+    { id: 'gpt-5.6-terra', label: 'gpt-5.6-terra (previous 5.6 mid)', labelZh: 'gpt-5.6-terra（上一代 5.6 均衡）', detail: 'Previous-generation 5.6 Terra. Hidden from dropdown; still selectable.', featured: false },
+    { id: 'gpt-5.6-luna', label: 'gpt-5.6-luna (previous 5.6 light)', labelZh: 'gpt-5.6-luna（上一代 5.6 轻量）', detail: 'Previous-generation 5.6 Luna. Hidden from dropdown; still selectable.', featured: false },
     { id: 'gpt-5', label: 'gpt-5 (legacy)', labelZh: 'gpt-5（上一代）', aliases: ['gpt-5'], detail: 'Previous-generation OpenAI flagship. Kept for compatibility.', featured: false },
     { id: 'o4', label: 'o4 (legacy reasoning)', labelZh: 'o4（上一代推理）', aliases: ['o4'], detail: 'Legacy reasoning model. Hidden from the dropdown.', featured: false },
 ];
 
 const CLAUDE_MODELS: ModelMeta[] = [
-    { id: 'claude-fable-5-1', label: 'claude-fable-5-1 (frontier, very expensive)', labelZh: 'claude-fable-5-1（前沿，超贵）', aliases: ['fable', 'fable-5.1'], detail: 'Anthropic frontier for demanding reasoning and long-horizon agentic work. Uses your Anthropic API key.' },
-    { id: 'claude-opus-5', label: 'claude-opus-5 (coding, enterprise)', labelZh: 'claude-opus-5（编程，企业级）', aliases: ['opus', 'claude-opus', 'claude'], detail: 'Complex agentic coding and enterprise work. Uses your Anthropic API key.' },
-    { id: 'claude-sonnet-5', label: 'claude-sonnet-5 (balanced mid)', labelZh: 'claude-sonnet-5（均衡实用）', aliases: ['sonnet', 'claude-sonnet'], detail: 'Best combination of speed and intelligence. Uses your Anthropic API key.' },
-    { id: 'claude-haiku-4-5-20251001', label: 'claude-haiku-4.5 (fast, light)', labelZh: 'claude-haiku-4.5（快速轻量）', aliases: ['haiku', 'claude-haiku'], detail: 'Fastest model with near-frontier intelligence. Uses your Anthropic API key.' },
+    { id: 'claude-fable-5-2', label: 'claude-fable-5-2 (frontier flagship, very expensive)', labelZh: 'claude-fable-5-2（最新前沿旗舰，超贵）', aliases: ['fable', 'fable-5.2'], detail: 'Anthropic Claude Fable 5.2 ($8/$40, 1M context, 128K output) — highest-ceiling reasoning and long-horizon agentic flagship. Uses your Anthropic API key.' },
+    { id: 'claude-mythos-5-2', label: 'claude-mythos-5-2 (Mythos 5.2 frontier, very expensive)', labelZh: 'claude-mythos-5-2（Mythos 5.2 前沿旗舰，超贵）', aliases: ['mythos', 'mythos-5.2'], detail: 'Anthropic Claude Mythos 5.2 ($8/$40, 1M context, 128K output, always-on adaptive thinking). Uses your Anthropic API key.' },
+    { id: 'claude-opus-5-6', label: 'claude-opus-5-6 (flagship coding & agents)', labelZh: 'claude-opus-5-6（最新编程与长周期智能体旗舰）', aliases: ['opus', 'claude-opus', 'claude', 'opus-5.6'], detail: 'Anthropic Claude Opus 5.6 ($4/$20, 1M context, 128K output) — recommended flagship for long-running agentic coding and knowledge work. Uses your Anthropic API key.' },
+    { id: 'claude-opus-5-5', label: 'claude-opus-5-5 (5.5 coding & agents)', labelZh: 'claude-opus-5-5（Opus 5.5 编程与智能体）', aliases: ['opus-5.5'], detail: 'Anthropic Claude Opus 5.5 ($4/$20, 1M context, 128K output). Uses your Anthropic API key.' },
+    { id: 'claude-sonnet-5-6', label: 'claude-sonnet-5-6 (balanced speed & intelligence)', labelZh: 'claude-sonnet-5-6（最新均衡高速旗舰）', aliases: ['sonnet', 'claude-sonnet', 'sonnet-5.6'], detail: 'Anthropic Claude Sonnet 5.6 ($2/$10, 1M context, 128K output) — best balance of speed and intelligence. Uses your Anthropic API key.' },
+    { id: 'claude-sonnet-5-5', label: 'claude-sonnet-5-5 (5.5 balanced mid)', labelZh: 'claude-sonnet-5-5（Sonnet 5.5 均衡实用）', aliases: ['sonnet-5.5'], detail: 'Anthropic Claude Sonnet 5.5 ($2/$10, 1M context). Uses your Anthropic API key.' },
+    { id: 'claude-haiku-5-5', label: 'claude-haiku-5-5 (fastest light, $0.10/$0.50 <100K)', labelZh: 'claude-haiku-5-5（极速轻量，<100K 超低价）', aliases: ['haiku', 'claude-haiku', 'haiku-5.5'], detail: 'Anthropic Claude Haiku 5.5 (1M context; $0.10/$0.50 under 100K prompt tokens, 5× above 100K). Uses your Anthropic API key.' },
+    { id: 'claude-fable-5-1', label: 'claude-fable-5-1 (previous 5.1 frontier)', labelZh: 'claude-fable-5-1（上一代 5.1 前沿）', aliases: ['fable-5.1'], detail: 'Superseded by cheaper & stronger claude-fable-5-2. Hidden from dropdown; still selectable.', featured: false },
+    { id: 'claude-opus-5', label: 'claude-opus-5 (previous 5.0 coding)', labelZh: 'claude-opus-5（上一代 Opus 5.0）', detail: 'Superseded by claude-opus-5-6. Hidden from dropdown; still selectable.', featured: false },
+    { id: 'claude-sonnet-5', label: 'claude-sonnet-5 (previous 5.0 mid)', labelZh: 'claude-sonnet-5（上一代 Sonnet 5.0）', detail: 'Superseded by claude-sonnet-5-6. Hidden from dropdown; still selectable.', featured: false },
+    { id: 'claude-haiku-4-5-20251001', label: 'claude-haiku-4.5 (legacy light)', labelZh: 'claude-haiku-4.5（上一代轻量）', detail: 'Superseded by claude-haiku-5-5. Hidden from dropdown; still selectable.', featured: false },
     { id: 'claude-opus-4', label: 'claude-opus-4 (legacy)', labelZh: 'claude-opus-4（上一代）', aliases: ['claude-opus-4'], detail: 'Previous-generation Anthropic flagship. Kept for compatibility.', featured: false },
 ];
 
 const OPENROUTER_MODELS: ModelMeta[] = [
+    { id: 'moonshotai/kimi-k3.2-flash', label: 'Kimi K3.2 Flash (routed, $0.30/$1.20)', labelZh: 'Kimi K3.2 Flash（路由，$0.30/$1.20）', detail: 'Moonshot Kimi K3.2 Flash (1.05M context, multimodal reasoning) via OpenRouter. Uses your OpenRouter API key.' },
+    { id: 'tencent/hy4.1-flash', label: 'Tencent Hy4.1 Flash (routed, $0.035/$0.14)', labelZh: '腾讯混元 Hy4.1 Flash（路由，$0.035/$0.14）', detail: 'Tencent Hy4.1 Flash (Dec 24, 2026 — 1.05M context, 64K output, multimodal reasoning) via OpenRouter. Uses your OpenRouter API key.' },
     { id: 'Qwen/Qwen3-235B-A22B-fp8-tput', label: 'Qwen3-235B (routed)', labelZh: 'Qwen3-235B（路由）', aliases: ['openrouter'] },
     { id: 'tencent/hy3-preview', label: 'Tencent HY3 (routed)', labelZh: '腾讯 HY3（路由）', detail: 'Tencent Hunyuan 3 via OpenRouter. Uses your OpenRouter API key.' },
     { id: 'deepseek/deepseek-r1:free', label: 'DeepSeek R1 free (routed)', labelZh: 'DeepSeek R1 免费版（路由）', detail: 'Free DeepSeek R1 via OpenRouter. Rate-limited; uses your OpenRouter API key.' },

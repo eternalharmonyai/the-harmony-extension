@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { LanguageManager } from './languageManager';
 import { createBoundedOutputChannel, type BoundedOutputChannel } from './rendererShield';
+import { readStudioSettingValues, writeStudioSetting } from './host/studioSettings';
 
 export type HarmonyAskMode = 'explore' | 'decide';
 
@@ -130,7 +131,7 @@ export async function showHarmonyAsk(input: HarmonyAskOptions, token?: vscode.Ca
  */
 export function persistHarmonyAskReceipt(
     inputs: HarmonyAskOptions[],
-    answers: string[],
+    answers: Array<string | undefined>,
     workspaceRootOverride?: string
 ): { ok: boolean; jsonlPath?: string; latestPath?: string; error?: string } {
     const root = typeof workspaceRootOverride === 'string' && workspaceRootOverride.trim()
@@ -173,7 +174,7 @@ export async function showHarmonyAskBatch(inputs: HarmonyAskOptions[], token?: v
     if (token?.isCancellationRequested) return inputs.map(() => undefined);
     try {
         const webviewAnswers = await enqueueHarmonyAskWebviewBatch(inputs, token);
-        if (webviewAnswers.length > 0 && webviewAnswers.every((a): a is string => typeof a === 'string')) {
+        if (webviewAnswers.some((a): a is string => typeof a === 'string' && a.length > 0)) {
             persistHarmonyAskReceipt(inputs, webviewAnswers);
         }
         return webviewAnswers;
@@ -272,6 +273,19 @@ function formatSingleAskAnswer(raw: any): string | undefined {
     return text || ready || undefined;
 }
 
+function resolveAskWorkspaceRoot(): string {
+    return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+}
+
+function readAskFleetEnabled(): boolean {
+    try {
+        const vals = readStudioSettingValues(resolveAskWorkspaceRoot());
+        return Boolean(vals['orchestrateMode.enabled']) && Boolean(vals['orchestrateMode.fleetEnabled']);
+    } catch {
+        return false;
+    }
+}
+
 function enqueueHarmonyAskWebviewBatch(inputs: HarmonyAskOptions[], token?: vscode.CancellationToken): Promise<Array<string | undefined>> {
     return new Promise((resolve, reject) => {
         const batchId = `batch_${++askSeq}_${Date.now()}`;
@@ -300,6 +314,7 @@ function enqueueHarmonyAskWebviewBatch(inputs: HarmonyAskOptions[], token?: vsco
                 session.panel.webview.postMessage({
                     type: 'queueAppend',
                     items: newItems,
+                    fleetEnabled: readAskFleetEnabled(),
                 });
             }
             batch.cancelSub = token?.onCancellationRequested(() => {
@@ -355,6 +370,25 @@ function enqueueHarmonyAskWebviewBatch(inputs: HarmonyAskOptions[], token?: vsco
                 session.panel.webview.postMessage({
                     type: 'queueInit',
                     items: session.items,
+                    fleetEnabled: readAskFleetEnabled(),
+                });
+                return;
+            }
+            if (msg.type === 'toggleFleetMode') {
+                const desired = Boolean(msg.value);
+                const wsRoot = resolveAskWorkspaceRoot();
+                void writeStudioSetting(wsRoot, 'orchestrateMode.fleetEnabled', desired).then((res) => {
+                    if (!res.ok) {
+                        logAskFailure('Failed to toggle Fleet Mode from Harmony Ask: ' + String(res.error ?? 'unknown error'));
+                    }
+                    if (activeAskSession === session && session.ready) {
+                        session.panel.webview.postMessage({
+                            type: 'fleetState',
+                            fleetEnabled: readAskFleetEnabled(),
+                        });
+                    }
+                }).catch((err) => {
+                    logAskFailure('Failed to toggle Fleet Mode from Harmony Ask: ' + String(err?.message ?? err));
                 });
                 return;
             }
@@ -382,6 +416,8 @@ function enqueueHarmonyAskWebviewBatch(inputs: HarmonyAskOptions[], token?: vsco
                     for (const [itemId, rawAns] of Object.entries(msg.answers)) {
                         answersById.set(itemId, formatSingleAskAnswer(rawAns));
                     }
+                } else if (typeof msg.itemId === 'string') {
+                    answersById.set(msg.itemId, formatSingleAskAnswer(msg));
                 } else if (session.items.length > 0) {
                     answersById.set(session.items[0].id, formatSingleAskAnswer(msg));
                 }
@@ -400,7 +436,7 @@ function enqueueHarmonyAskWebviewBatch(inputs: HarmonyAskOptions[], token?: vsco
         });
 
         const nonce = randomNonce();
-        panel.webview.html = renderAskHtml(session.items, nonce);
+        panel.webview.html = renderAskHtml(session.items, nonce, readAskFleetEnabled());
     });
 }
 
@@ -411,6 +447,7 @@ function cancelBatchInSession(session: ActiveAskSession, batchId: string): void 
     batch.cancelSub?.dispose();
     batch.resolve(batch.itemIds.map(() => undefined));
     session.items = session.items.filter(item => item.batchId !== batchId);
+    session.batches = session.batches.filter(b => !b.settled);
     if (session.items.length === 0) {
         if (activeAskSession === session) activeAskSession = undefined;
         session.panel.dispose();
@@ -438,7 +475,16 @@ function failEntireSession(session: ActiveAskSession, error: Error): void {
     session.panel.dispose();
 }
 
-function renderAskHtml(initialItems: NormalizedAskItem[], nonce: string): string {
+function safeJsonForInlineScript(value: unknown): string {
+    return JSON.stringify(value)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+}
+
+export function renderAskHtml(initialItems: NormalizedAskItem[], nonce: string, initialFleetEnabled: boolean = false): string {
     const lm = LanguageManager.getInstance();
     const localized = {
         expand: lm.getString('ask.expand'),
@@ -446,6 +492,15 @@ function renderAskHtml(initialItems: NormalizedAskItem[], nonce: string): string
         answer: lm.getString('ask.answer'),
         cancel: lm.getString('ask.cancel'),
         hint: lm.getString('ask.hint'),
+        fleetOn: lm.getString('ask.fleetOn'),
+        fleetOff: lm.getString('ask.fleetOff'),
+        fleetTooltip: lm.getString('ask.fleetTooltip'),
+        warmthWarm5m: lm.getString('ask.warmthWarm5m'),
+        warmthWarm1h: lm.getString('ask.warmthWarm1h'),
+        warmthOpen: lm.getString('ask.warmthOpen'),
+        warmthWindow5m: lm.getString('ask.warmthWindow5m'),
+        warmthWindow1h: lm.getString('ask.warmthWindow1h'),
+        warmthTooltip: lm.getString('ask.warmthTooltip'),
     };
 
     return `<!DOCTYPE html>
@@ -524,6 +579,41 @@ function renderAskHtml(initialItems: NormalizedAskItem[], nonce: string): string
         display: flex;
         align-items: center;
         gap: 6px;
+        flex-wrap: wrap;
+    }
+    .calm-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 0.8em;
+        font-variant-numeric: tabular-nums;
+        border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.3));
+        background: transparent;
+        color: var(--vscode-descriptionForeground, var(--vscode-foreground));
+        opacity: 0.88;
+        cursor: pointer;
+    }
+    .calm-pill:hover {
+        opacity: 1;
+        background: var(--vscode-list-hoverBackground);
+    }
+    .fleet-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 0.8em;
+        border: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.35));
+        background: transparent;
+        color: var(--vscode-foreground);
+        cursor: pointer;
+    }
+    .fleet-pill.active {
+        border-color: var(--vscode-testing-iconPassed, #4ec9b0);
+        background: rgba(78, 201, 176, 0.14);
+        font-weight: 600;
     }
     .question {
         font-size: 1.05em;
@@ -635,6 +725,8 @@ function renderAskHtml(initialItems: NormalizedAskItem[], nonce: string): string
         </div>
         <div class="queue-pills" id="queuePills"></div>
         <div class="queue-nav">
+            <button type="button" class="calm-pill" id="cacheWarmthPill" title="${escapeAttr(localized.warmthTooltip)}">☕ 0s</button>
+            <button type="button" class="fleet-pill" id="askFleetToggleBtn" title="${escapeAttr(localized.fleetTooltip)}">${escapeHtml(initialFleetEnabled ? localized.fleetOn : localized.fleetOff)}</button>
             <button class="secondary" id="prevBtn" title="Previous question (Alt+Left)">← Previous</button>
             <button class="secondary" id="nextBtn" title="Next question (Alt+Right)">Next →</button>
         </div>
@@ -658,14 +750,21 @@ function renderAskHtml(initialItems: NormalizedAskItem[], nonce: string): string
     </div>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
-const LOC = ${JSON.stringify(localized)};
-let items = ${JSON.stringify(initialItems)};
+const LOC = ${safeJsonForInlineScript(localized)};
+let items = ${safeJsonForInlineScript(initialItems)};
+let fleetEnabled = ${safeJsonForInlineScript(initialFleetEnabled)};
+let promptOpenedAt = Date.now();
+const savedUiState = (typeof vscode.getState === 'function' && vscode.getState()) || {};
+const WARMTH_MODES = ['elapsed', 'window', 'compact'];
+let warmthMode = WARMTH_MODES.indexOf(savedUiState.warmthMode) !== -1 ? savedUiState.warmthMode : 'elapsed';
 let currentIndex = 0;
 const drafts = {};
 
 const queueTitle = document.getElementById('queueTitle');
 const queueBadge = document.getElementById('queueBadge');
 const queuePills = document.getElementById('queuePills');
+const cacheWarmthPill = document.getElementById('cacheWarmthPill');
+const askFleetToggleBtn = document.getElementById('askFleetToggleBtn');
 const prevBtn = document.getElementById('prevBtn');
 const nextBtn = document.getElementById('nextBtn');
 const questionText = document.getElementById('questionText');
@@ -845,6 +944,60 @@ function renderCurrentQuestion() {
     }
 }
 
+function formatCalmDuration(totalSec) {
+    const sec = Math.max(0, Math.floor(totalSec));
+    if (sec < 60) return sec + 's';
+    const mins = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    if (mins < 60) return remSec > 0 && mins < 10 ? (mins + 'm ' + remSec + 's') : (mins + 'm');
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return remMins > 0 ? (hrs + 'h ' + remMins + 'm') : (hrs + 'h');
+}
+
+function renderFleetPill() {
+    if (!askFleetToggleBtn) return;
+    askFleetToggleBtn.textContent = fleetEnabled ? LOC.fleetOn : LOC.fleetOff;
+    askFleetToggleBtn.className = 'fleet-pill' + (fleetEnabled ? ' active' : '');
+    askFleetToggleBtn.setAttribute('aria-pressed', fleetEnabled ? 'true' : 'false');
+}
+
+function updateCacheWarmthPill() {
+    if (!cacheWarmthPill) return;
+    if (warmthMode === 'compact') {
+        cacheWarmthPill.textContent = '☕';
+        return;
+    }
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - promptOpenedAt) / 1000));
+    if (warmthMode === 'window') {
+        if (elapsedSec < 300) {
+            cacheWarmthPill.textContent = '☕ ' + LOC.warmthWindow5m + ' ' + formatCalmDuration(300 - elapsedSec);
+        } else if (elapsedSec < 3600) {
+            cacheWarmthPill.textContent = '☕ ' + LOC.warmthWindow1h + ' ' + formatCalmDuration(3600 - elapsedSec);
+        } else {
+            cacheWarmthPill.textContent = '🍃 ' + LOC.warmthOpen;
+        }
+        return;
+    }
+    const dur = formatCalmDuration(elapsedSec);
+    if (elapsedSec < 300) {
+        cacheWarmthPill.textContent = '☕ ' + dur + ' · ' + LOC.warmthWarm5m;
+    } else if (elapsedSec < 3600) {
+        cacheWarmthPill.textContent = '☕ ' + dur + ' · ' + LOC.warmthWarm1h;
+    } else {
+        cacheWarmthPill.textContent = '🍃 ' + dur + ' · ' + LOC.warmthOpen;
+    }
+}
+
+function cycleWarmthMode() {
+    const idx = WARMTH_MODES.indexOf(warmthMode);
+    warmthMode = WARMTH_MODES[(idx + 1) % WARMTH_MODES.length];
+    if (typeof vscode.setState === 'function') {
+        vscode.setState({ warmthMode: warmthMode });
+    }
+    updateCacheWarmthPill();
+}
+
 function updateHeaderBadgesOnly() {
     const total = items.length;
     const readyCount = items.filter((it) => isDraftReady(it)).length;
@@ -924,15 +1077,30 @@ window.addEventListener('message', (event) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'queueInit' && Array.isArray(msg.items)) {
         items = msg.items;
+        promptOpenedAt = Date.now();
+        if (typeof msg.fleetEnabled === 'boolean') {
+            fleetEnabled = msg.fleetEnabled;
+            renderFleetPill();
+        }
+        updateCacheWarmthPill();
         items.forEach((it, idx) => ensureDraft(it, idx === 0));
         renderCurrentQuestion();
     } else if (msg.type === 'queueAppend' && Array.isArray(msg.items)) {
         saveCurrentDraftFromDom();
+        promptOpenedAt = Date.now();
+        if (typeof msg.fleetEnabled === 'boolean') {
+            fleetEnabled = msg.fleetEnabled;
+            renderFleetPill();
+        }
+        updateCacheWarmthPill();
         msg.items.forEach((it) => {
             items.push(it);
             ensureDraft(it, false);
         });
         renderCurrentQuestion();
+    } else if (msg.type === 'fleetState' && typeof msg.fleetEnabled === 'boolean') {
+        fleetEnabled = msg.fleetEnabled;
+        renderFleetPill();
     } else if (msg.type === 'queueSync' && Array.isArray(msg.items)) {
         saveCurrentDraftFromDom();
         items = msg.items;
@@ -975,6 +1143,16 @@ window.addEventListener('keydown', (e) => {
 
 prevBtn.addEventListener('click', goPrev);
 nextBtn.addEventListener('click', goNext);
+if (cacheWarmthPill) {
+    cacheWarmthPill.addEventListener('click', cycleWarmthMode);
+}
+if (askFleetToggleBtn) {
+    askFleetToggleBtn.addEventListener('click', () => {
+        fleetEnabled = !fleetEnabled;
+        renderFleetPill();
+        vscode.postMessage({ type: 'toggleFleetMode', value: fleetEnabled });
+    });
+}
 bottomPrevBtn.addEventListener('click', goPrev);
 bottomNextBtn.addEventListener('click', goNext);
 expand.addEventListener('click', toggleExpand);
@@ -987,6 +1165,10 @@ readyCheck.addEventListener('change', () => {
 });
 
 try {
+    renderFleetPill();
+    updateCacheWarmthPill();
+    const warmthTimer = setInterval(updateCacheWarmthPill, 1000);
+    window.addEventListener('pagehide', () => clearInterval(warmthTimer));
     items.forEach((it, idx) => ensureDraft(it, idx === 0));
     renderCurrentQuestion();
     if (answer && !answer.classList.contains('hidden')) answer.focus();

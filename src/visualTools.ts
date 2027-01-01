@@ -1723,13 +1723,13 @@ export class ImageGenTool implements vscode.LanguageModelTool<ImageGenInput> {
             let model: string;
             let generated: { images: Array<{ mimeType: string; base64: string }>; text: string; usage?: any };
             if (provider === 'gemini') {
-                model = options.input.model ?? cfg.get<string>('imageGen.geminiModel') ?? 'gemini-3.1-flash-image-preview';
+                model = options.input.model ?? cfg.get<string>('imageGen.geminiModel') ?? 'gemini-3.1-flash-image';
                 if (!await confirmImageGeneration(provider, model)) return textResult('user denied image generation');
                 try {
                     generated = await geminiImage(this.secrets, fullPrompt, model, token);
                 } catch (error: any) {
                     const message = error?.message ?? String(error);
-                    if (/HTTP 404/i.test(message) && /preview/i.test(model)) {
+                    if (/HTTP 404/i.test(message) && /(preview|nano-banana)/i.test(model)) {
                         const fallbackModel = 'gemini-2.5-flash-image';
                         generated = await geminiImage(this.secrets, fullPrompt, fallbackModel, token);
                         model = fallbackModel;

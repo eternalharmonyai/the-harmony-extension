@@ -257,7 +257,7 @@ async function resolveHarnessPaths(): Promise<{ ok: true; paths: HarnessPaths } 
     const envHub = (process.env.HARMONY_CENTRAL_HUB ?? process.env.EHAI_CENTRAL_PATH ?? '').trim();
     const hubPath = path.resolve(configuredHub || envHub || '');
     if (!configuredHub && !envHub) {
-        return { ok: false, message: 'harmony.centralHubPath is not configured. Set it to your private Central Hub folder, or set HARMONY_CENTRAL_HUB/EHAI_CENTRAL_PATH.' };
+        return { ok: false, message: 'harmony.centralHubPath is not configured. Set it to your local Central Hub folder, or set HARMONY_CENTRAL_HUB.' };
     }
 
     const scriptPath = path.join(hubPath, 'scripts', 'self_healing_harness.py');
@@ -334,6 +334,25 @@ async function checkpointBeforeSafeEdit(paths: HarnessPaths, root: string, resol
     ]);
 }
 
+async function checkpointAfterSafeEdit(paths: HarnessPaths, root: string, label: string): Promise<void> {
+    try {
+        const run = await runHarnessJson(paths, [
+            'checkpoint', 'write',
+            '--source', root,
+            '--task', 'Harmony safe edit',
+            '--step', `Completed editing ${label}`,
+            '--status', 'completed',
+            '--note', `Verified patch-safe edit for ${label} on disk.`,
+            '--json',
+        ]);
+        if (!run.ok) {
+            console.warn('[Harmony] post-edit checkpoint transition failed:', run.error ?? 'harness returned ok=false');
+        }
+    } catch (err: any) {
+        console.warn('[Harmony] post-edit checkpoint transition threw:', err?.message ?? String(err));
+    }
+}
+
 async function patchSafeFullFile(label: string, resolved: string, originalBuffer: Buffer, original: string, updated: string): Promise<string> {
     if (original === updated) {
         return `no changes needed for ${label}`;
@@ -375,6 +394,7 @@ async function patchSafeFullFile(label: string, resolved: string, originalBuffer
         const warnings = Array.isArray(r.warnings) && r.warnings.length > 0 ? `\nwarnings:\n${r.warnings.join('\n')}` : '';
         const verifyError = await verifyTextOnDisk(label, resolved, updated);
         if (verifyError) return verifyError;
+        await checkpointAfterSafeEdit(harness.paths, root, label);
         const delta = updated.length - original.length;
         return `verified patch-safe edit [${label}](${label}) (Δ ${delta >= 0 ? '+' : ''}${delta} chars, sha256 ${before} -> ${after})${snapshot}${warnings}`;
     });
@@ -2719,13 +2739,12 @@ class OrchestrateCodebaseTool implements vscode.LanguageModelTool<OrchestrateCod
         if (!ok) return textResult('user denied orchestrator model call');
 
         try {
-            const legacyIncludePrivateFiles = (options.input as any)[`include_${'fa'}${'mily'}_files`];
             const pack = await createRepoPack({
                 includeGlobs: options.input.include_globs,
                 excludeGlob: options.input.exclude_glob,
                 maxFiles: options.input.max_files,
                 maxChars: options.input.max_chars,
-                includePrivateFiles: options.input.include_private_files ?? legacyIncludePrivateFiles,
+                includePrivateFiles: options.input.include_private_files,
             });
             const system = providerOrchestratorSystem(provider);
             const prompt = `${pack.text}\n\n# Orchestrator Task\n${question}\n\nReturn exactly these sections when relevant: Summary, Impact Map, Suggested Slices, Verification Plan, Risks, Next Best Step.`;
@@ -3972,11 +3991,15 @@ class SandboxTool implements vscode.LanguageModelTool<SandboxInput> {
             const tscBin = path.join(root, 'node_modules', 'typescript', 'bin', 'tsc');
             const useLocalTsc = require('fs').existsSync(tscBin);
             const cmd = useLocalTsc ? process.execPath : (process.platform === 'win32' ? 'npx.cmd' : 'npx');
+            const isWinBatch = !useLocalTsc && process.platform === 'win32';
             const args = useLocalTsc
                 ? [tscBin, '--noEmit', '--skipLibCheck', '--target', 'ES2022', '--module', 'commonjs', tmpFile]
                 : ['tsc', '--noEmit', '--skipLibCheck', '--target', 'ES2022', '--module', 'commonjs', tmpFile];
+            if (isWinBatch && args.some(arg => /[&|<>^%\r\n"`]/.test(arg))) {
+                return textResult('error: sandbox verification refused unsafe shell characters in path');
+            }
             return await new Promise<vscode.LanguageModelToolResult>(resolve => {
-                cp.execFile(cmd, args, { cwd: root, timeout: 120000, windowsHide: true, maxBuffer: 10 * 1024 * 1024 },
+                cp.execFile(cmd, args, { cwd: root, timeout: 120000, windowsHide: true, maxBuffer: 10 * 1024 * 1024, shell: isWinBatch },
                     (error, stdout, stderr) => {
                         const combined = `${stdout || ''}\n${stderr || ''}`;
                         const ok = !error && !/\berror TS\d+\b/i.test(combined);

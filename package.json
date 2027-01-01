@@ -2,7 +2,7 @@
   "name": "harmony-extension",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.4.17",
+  "version": "0.4.24",
   "publisher": "harmony",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
@@ -50,6 +50,7 @@
     "onLanguageModelTool:harmony_ask_questions",
     "onLanguageModelTool:harmony_ask_harmony",
     "onLanguageModelTool:harmony_fetch_url",
+    "onLanguageModelTool:harmony_web_search",
     "onLanguageModelTool:harmony_todo",
     "onLanguageModelTool:harmony_conductor_mesh",
     "onLanguageModelTool:harmony_conflict_detector",
@@ -344,6 +345,10 @@
             "description": "Toggle, inspect, or dispatch Fleet Mode (Conductor + parallel Collaborator offload via Context Shield route)."
           },
           {
+            "name": "smooth",
+            "description": "Toggle or inspect Sovereign Smooth Flow mode (Guided | Balanced | Smooth Flow with 1-click Undo Turn)."
+          },
+          {
             "name": "research",
             "description": "Run deep research on a topic and produce a thorough, well-cited report. Read-only."
           },
@@ -585,7 +590,7 @@
       {
         "name": "harmony_web_search",
         "displayName": "Web search",
-        "modelDescription": "Search the web in one of three modes: resolve (single-engine cascade), corroborate (cross-index agreement and divergence, reporting when fewer than two indexes are available), or federate (free keyless open endpoints such as arXiv, Crossref, Wikipedia and the Wayback Machine). Each engine reports a uniform provenance label.",
+        "modelDescription": "Search the web or images in one of three modes: resolve (single-engine cascade), corroborate (cross-index agreement and divergence, reporting when fewer than two indexes are available), or federate (free keyless open endpoints such as arXiv, Crossref, Wikipedia and the Wayback Machine). Supports DeepSeek Search text search (up to 10,000 chars) and image search (search_type: 'text_to_image' or 'image_to_image' via image_url or workspace image_path plus optional image_region crop). Each engine reports a uniform provenance label.",
         "canBeReferencedInPrompt": true,
         "toolReferenceName": "harmonyWebSearch",
         "tags": [
@@ -599,7 +604,42 @@
           "properties": {
             "query": {
               "type": "string",
-              "description": "Search query."
+              "description": "Search query (1..10000 Unicode chars). Required for text and text_to_image; optional auxiliary text query for image_to_image."
+            },
+            "search_type": {
+              "type": "string",
+              "enum": [
+                "text",
+                "text_to_image",
+                "image_to_image"
+              ],
+              "description": "Search modality: 'text' (default), 'text_to_image' (find images by text), or 'image_to_image' (reverse/visual similarity search using image_url or image_path)."
+            },
+            "image_url": {
+              "type": "string",
+              "description": "HTTP(S) URL of the query image when search_type is 'image_to_image' (max 8192 chars, no embedded credentials)."
+            },
+            "image_path": {
+              "type": "string",
+              "description": "Workspace-relative path to a local PNG, JPEG, GIF, or WebP image (<= 32 MiB) when search_type is 'image_to_image'."
+            },
+            "image_region": {
+              "type": "object",
+              "description": "Optional normalized [0, 1] crop region of the query image for image_to_image (requires x_max > x_min and y_max > y_min).",
+              "properties": {
+                "x_min": {
+                  "type": "number"
+                },
+                "y_min": {
+                  "type": "number"
+                },
+                "x_max": {
+                  "type": "number"
+                },
+                "y_max": {
+                  "type": "number"
+                }
+              }
             },
             "mode": {
               "type": "string",
@@ -628,10 +668,7 @@
               },
               "description": "Restrict to specific engines."
             }
-          },
-          "required": [
-            "query"
-          ]
+          }
         }
       },
       {
@@ -9747,6 +9784,11 @@
         "title": "Harmony: Open Native Chat (Preserve Draft)"
       },
       {
+        "command": "harmony.freshMachineQuickSetup",
+        "title": "Harmony: Fresh Machine Quick-Setup",
+        "category": "Harmony"
+      },
+      {
         "command": "harmony.lmCheck",
         "title": "Harmony: LM Check (DeepSeek Registry Diagnostic)",
         "category": "Harmony"
@@ -11055,7 +11097,7 @@
         },
         "harmony.gemini.thinking.level": {
           "type": "string",
-          "enum": ["minimal", "low", "medium", "high"],
+          "enum": ["minimal", "low", "medium", "high", "xhigh"],
           "default": "medium",
           "description": "%config.harmony.gemini.thinking.level.description%"
         },
@@ -11276,6 +11318,7 @@
         "harmony.vision.qwenModel": {
           "type": "string",
           "enum": [
+            "qwen3.8-flash",
             "qwen3.8-max",
             "qwen3.7-plus",
             "qwen-vl-max",
@@ -11286,7 +11329,7 @@
         },
         "harmony.vision.deepseekModel": {
           "type": "string",
-          "default": "deepseek-v4-flash-vision-exp",
+          "default": "deepseek-flash",
           "description": "%config.harmony.vision.deepseekModel.description%"
         },
         "harmony.vision.ocrOnly": {
@@ -11302,9 +11345,11 @@
         "harmony.vision.autoGeminiModel": {
           "type": "string",
           "enum": [
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-4-neon",
             "gemini-4-carbon",
+            "gemini-4-argon",
             "gemini-3.8-flash",
             "gemini-3.7-flash",
             "gemini-3.6-flash",
@@ -11318,6 +11363,7 @@
         "harmony.vision.autoQwenModel": {
           "type": "string",
           "enum": [
+            "qwen3.8-flash",
             "qwen3.8-max",
             "qwen3.7-plus",
             "qwen-vl-max",
@@ -11338,7 +11384,15 @@
         },
         "harmony.imageGen.geminiModel": {
           "type": "string",
-          "default": "gemini-3.1-flash-image-preview",
+          "default": "gemini-3.1-flash-image",
+          "enum": [
+            "gemini-nano-banana-3",
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-image",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3-pro-image",
+            "gemini-2.5-flash-image"
+          ],
           "description": "%config.harmony.imageGen.geminiModel.description%"
         },
         "harmony.imageGen.openaiModel": {
@@ -11403,6 +11457,16 @@
           "type": "boolean",
           "default": true,
           "description": "%config.harmony.autoRetry.description%"
+        },
+        "harmony.experience.mode": {
+          "type": "string",
+          "enum": [
+            "guided",
+            "balanced",
+            "smooth"
+          ],
+          "default": "guided",
+          "description": "%config.harmony.experience.mode.description%"
         },
         "harmony.tencent.endpointProfile": {
           "type": "string",
@@ -11729,14 +11793,28 @@
             "deepseek"
           ],
           "description": "%config.harmony.vision.fallbackOrder.description%"
+        },
+        "harmony.local.baseUrl": {
+          "type": "string",
+          "scope": "machine",
+          "default": "http://127.0.0.1:11434/v1",
+          "description": "%config.harmony.local.baseUrl.description%"
+        },
+        "harmony.local.model": {
+          "type": "string",
+          "default": "qwen2.5-coder:7b",
+          "description": "%config.harmony.local.model.description%"
         }
       }
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile && npm run check:claim-hygiene && npm run check:snapshot-exclusion && npm run check:audit-toast && npm run check:tool-bridge && npm run check:lm-capabilities && npm run check:security-plane && npm run check:collaborator-roles && npm run check:collaborator-workspace && npm run check:collaborator-review && npm run check:gem-sanctuary && npm run check:sovereign-chat-stream && npm run check:session-preamble && npm run check:studio-settings && npm run check:fleet-hub && npm run check:studio-parity && npm run check:dev-surface && npm run check:csp-nonce && npm run check:resilience-circuit && npm run check:audit-classify && npm run check:audit-scope && npm run check:ask-surface && npm run check:vertex-auth && npm run check:renderer-shield && npm run check:native-resilience && npm run check:vpn-gemini-resilience && npm run check:hub-auth && npm run check:webview && npm run check:migrations && npm run check:summarize-gate && npm run bundle-hub",
+    "vscode:prepublish": "npm run compile && npm run check:chat-participant-manifest && npm run check:web-search && npm run check:claim-hygiene && npm run check:turn-engine && npm run check:snapshot-exclusion && npm run check:release-assets && npm run check:audit-toast && npm run check:tool-bridge && npm run check:lm-capabilities && npm run check:security-plane && npm run check:collaborator-roles && npm run check:collaborator-workspace && npm run check:collaborator-review && npm run check:gem-sanctuary && npm run check:sovereign-chat-stream && npm run check:session-preamble && npm run check:studio-settings && npm run check:fleet-hub && npm run check:studio-parity && npm run check:dev-surface && npm run check:csp-nonce && npm run check:resilience-circuit && npm run check:audit-classify && npm run check:audit-scope && npm run check:ask-surface && npm run check:vertex-auth && npm run check:renderer-shield && npm run check:native-resilience && npm run check:vpn-gemini-resilience && npm run check:hub-auth && npm run check:webview && npm run check:migrations && npm run check:summarize-gate && npm run bundle-hub",
     "compile": "tsc -p ./",
+    "check:chat-participant-manifest": "node scripts/check-chat-participant-manifest.js --self-test && node scripts/check-chat-participant-manifest.js",
+    "check:web-search": "node scripts/check-web-search.js",
     "check:claim-hygiene": "node scripts/check-claim-hygiene.js",
+    "check:turn-engine": "node scripts/check-turn-engine.js",
     "check:fleet-hub": "node scripts/check-fleet-and-quick-hub.js",
     "check:studio-parity": "node scripts/check-studio-parity.js",
     "check:sovereign-chat-stream": "node scripts/check-sovereign-chat-stream.js",
@@ -11771,9 +11849,12 @@
     "check:migrations": "node scripts/run-migration-tests.js",
     "check:summarize-gate": "node scripts/check-no-summarize-callers.js",
     "check:snapshot-exclusion": "node scripts/check-snapshot-exclusion.js",
+    "check:release-assets": "node scripts/publish-release-assets.js --self-test",
+    "release:public:dry-run": "node scripts/publish-clean-release.js --dry-run && node scripts/publish-release-assets.js --dry-run",
+    "release:public:assets": "node scripts/publish-release-assets.js",
     "watch": "tsc -watch -p ./",
     "bundle-hub": "node scripts/bundle-hub.js",
-    "package": "npm run compile && npm run check:claim-hygiene && npm run check:snapshot-exclusion && npm run check:audit-toast && npm run check:tool-bridge && npm run check:lm-capabilities && npm run check:security-plane && npm run check:collaborator-roles && npm run check:collaborator-workspace && npm run check:collaborator-review && npm run check:gem-sanctuary && npm run check:session-preamble && npm run check:studio-settings && npm run check:fleet-hub && npm run check:studio-parity && npm run check:dev-surface && npm run check:csp-nonce && npm run check:resilience-circuit && npm run check:audit-classify && npm run check:audit-scope && npm run check:ask-surface && npm run check:vertex-auth && npm run check:renderer-shield && npm run check:native-resilience && npm run check:vpn-gemini-resilience && npm run check:step0-capture && npm run check:hub-auth && npm run check:webview && npm run check:migrations && npm run check:summarize-gate && npm run bundle-hub && npx --yes @vscode/vsce package --allow-missing-repository",
+    "package": "npm run compile && npm run check:chat-participant-manifest && npm run check:web-search && npm run check:claim-hygiene && npm run check:turn-engine && npm run check:snapshot-exclusion && npm run check:release-assets && npm run check:audit-toast && npm run check:tool-bridge && npm run check:lm-capabilities && npm run check:security-plane && npm run check:collaborator-roles && npm run check:collaborator-workspace && npm run check:collaborator-review && npm run check:gem-sanctuary && npm run check:session-preamble && npm run check:studio-settings && npm run check:fleet-hub && npm run check:studio-parity && npm run check:dev-surface && npm run check:csp-nonce && npm run check:resilience-circuit && npm run check:audit-classify && npm run check:audit-scope && npm run check:ask-surface && npm run check:vertex-auth && npm run check:renderer-shield && npm run check:native-resilience && npm run check:vpn-gemini-resilience && npm run check:step0-capture && npm run check:hub-auth && npm run check:webview && npm run check:migrations && npm run check:summarize-gate && npm run bundle-hub && npx --yes @vscode/vsce package --allow-missing-repository",
     "harmony": "node bin/harmony-cli.js",
     "harmony:status": "node bin/harmony-cli.js status",
     "harmony:health": "node bin/harmony-cli.js health",

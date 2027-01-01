@@ -27,8 +27,8 @@
   "config.harmony.deepseek.endpointProfile.enum.0": "Use the standard DeepSeek OpenAI-compatible endpoint.",
   "config.harmony.deepseek.endpointProfile.enum.1": "Use harmony.deepseekBaseUrl exactly.",
   "config.harmony.deepseek.endpointProfile.description": "DeepSeek endpoint profile. Use custom only if DeepSeek issues a different regional or proxy base URL.",
-  "config.harmony.deepseekModel.enum.0": "DeepSeek Flash (V4.1) — newest fast route, thinking ON by default. Surpasses V4 Pro.",
-  "config.harmony.deepseekModel.enum.1": "DeepSeek V4 Flash",
+  "config.harmony.deepseekModel.enum.0": "DeepSeek Flash (V4.1) — canonical fast text + vision route, thinking ON by default. Surpasses V4 Pro.",
+  "config.harmony.deepseekModel.enum.1": "DeepSeek V4 Flash (legacy)",
   "config.harmony.deepseekModel.enum.2": "DeepSeek V4 Pro",
   "config.harmony.deepseekModel.description": "DeepSeek model to use when harmony.modelProvider is 'deepseek'.",
   "config.harmony.deepseekThinking.description": "Enable DeepSeek extended thinking at the API level. Harmony preserves the reasoning content internally when tool loops continue.",
@@ -65,7 +65,7 @@
   "config.harmony.concert.allowedFromNames.description": "Allowed from names for concert hall posts. Names not in this list are remapped to ensemble. Add custom names here to personalize your concert hall.",
   "config.harmony.whisper.disabled.description": "Disable the whisper inbox entirely. When disabled, whispers return a message and cannot bypass the block.",
   "config.harmony.workerOutputs.enabled.description": "Save complete worker/spawn outputs to .harmony/worker-outputs/ to prevent truncation.",
-  "config.harmony.centralHubPath.description": "Absolute path to the private Central Hub folder containing scripts/self_healing_harness.py. Leave blank in shared builds; set locally or via HARMONY_CENTRAL_HUB/EHAI_CENTRAL_PATH.",
+  "config.harmony.centralHubPath.description": "Optional absolute path to a local Central Hub folder containing scripts/self_healing_harness.py. Leave blank by default; set locally or via HARMONY_CENTRAL_HUB.",
   "config.harmony.extensionSourcePath.description": "Absolute path to the HarmonyExtension source folder. Used by self-inspection, compile/package/install, and repair restore tools. Leave blank to auto-detect common local paths.",
   "config.harmony.centralPythonPath.description": "Optional absolute path to the Python executable for the Central Hub harness. If blank, Harmony tries the Central Hub .venv and then python on PATH.",
   "config.harmony.creativeServicePath.description": "Optional absolute path to the Harmony Creative REST service folder containing rest_api.py, or to a workspace/root containing harmony-creative or mcp-servers/harmony-creative. If blank, Harmony checks the current workspace, then Central.",
@@ -203,7 +203,7 @@
   "config.harmony.sessions.preambleCeilingChars.description": "Hard ceiling for a resumed-session preamble, in characters. Never exceeded. The newest turn may use this whole budget before it is truncated, so raising it trades a larger prompt for fuller recent context.",
   "config.harmony.vision.provider.description": "Vision provider. auto=configurable fallback order. Single-provider modes skip fallback.",
   "config.harmony.vision.qwenModel.description": "Alibaba Qwen vision model for image analysis. qwen3.8-max and qwen3.7-plus are the current generation; qwen-vl-* are legacy.",
-  "config.harmony.vision.deepseekModel.description": "DeepSeek vision model for image analysis (experimental multimodal flash).",
+  "config.harmony.vision.deepseekModel.description": "DeepSeek vision model for image analysis (defaults to deepseek-flash V4.1 native multimodal).",
   "config.harmony.vision.ocrOnly.description": "When ON, Compose images are processed with local Windows OCR only — no API call. If OCR finds no text, the image is skipped (no fallback to paid vision). Turn ON to guarantee zero-cost, zero-cloud image processing.",
   "config.harmony.vision.localFirst.description": "When ON, images are analyzed locally first using CPU-only algorithms (dominant colors, blur detection, composition analysis) before falling back to cloud vision. Zero API cost, zero data sent off-device. Falls through to your chosen provider if local analysis fails.",
   "config.harmony.vision.autoGeminiModel.description": "Gemini model used when the vision provider is set to Auto (Gemini-first or Qwen-first fallback mode).",
@@ -260,5 +260,8 @@
   "config.harmony.primitives.aletheia.escalateThreshold.description": "Aletheia escalation threshold.",
   "config.harmony.primitives.agora.minBid.description": "Agora minimum adjusted bid.",
   "config.harmony.primitives.furies.severityThreshold.description": "Furies minimum severity to report.",
-  "config.harmony.vision.fallbackOrder.description": "Fallback order for vision auto mode. Reorder in sidebar or settings.json."
+  "config.harmony.vision.fallbackOrder.description": "Fallback order for vision auto mode. Reorder in sidebar or settings.json.",
+  "config.harmony.local.baseUrl.description": "OpenAI-compatible localhost endpoint URL for Sovereign Local models (Ollama default http://127.0.0.1:11434/v1, LM Studio http://127.0.0.1:1234/v1, vLLM / llama.cpp).",
+  "config.harmony.local.model.description": "Default local model identifier sent to harmony.local.baseUrl (e.g. qwen2.5-coder:7b, deepseek-r1:14b, llama3.3).",
+  "config.harmony.experience.mode.description": "Sovereign Experience Mode across Harmony Chat, Standalone Studio (:8789), and Sidebar. 'guided' confirms every mutation; 'balanced' pre-approves read-only Collaborator fan-out; 'smooth' auto-snapshots workspace edits with 1-click Undo Turn and pauses only on Red blast-radius actions."
 }

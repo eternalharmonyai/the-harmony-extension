@@ -104,11 +104,11 @@ interface GeminiFunctionDeclaration {
 interface GeminiGenerationConfig {
     maxOutputTokens?: number;
     /** Gemini 3+ only; older models use the legacy integer `thinkingBudget` instead. */
-    thinkingLevel?: string; // 'minimal' | 'low' | 'medium' | 'high'
+    thinkingLevel?: string; // 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 }
 
 /** Thinking level setting, mapped per-model */
-type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 // ── Message Converter: OpenAI-format → Gemini contents[] ─────────────
 
@@ -733,15 +733,15 @@ export async function callGeminiNativeStreaming(
 
     // Read user-configurable settings
     const rawThinkingLevel = (cfg.get<string>('gemini.thinking.level') ?? 'medium').trim().toLowerCase();
-    // Clamp to the four API-valid strings — settings files can be hand-edited.
-    const thinkingLevelValid = /^(minimal|low|medium|high)$/.test(rawThinkingLevel);
+    // Clamp to the five API-valid strings — settings files can be hand-edited.
+    const thinkingLevelValid = /^(minimal|low|medium|high|xhigh)$/.test(rawThinkingLevel);
     const thinkingLevel: ThinkingLevel = thinkingLevelValid ? (rawThinkingLevel as ThinkingLevel) : 'medium';
     // A corrected hand-edited value must not be silent — one visible notice per
     // session (debug line follows below).
     if (!thinkingLevelValid && !thinkingClampNotified) {
         thinkingClampNotified = true;
         void vscode.window.showWarningMessage(
-            `Harmony: Gemini thinking level "${String(rawThinkingLevel).slice(0, 20)}" is not valid (minimal|low|medium|high) — using medium. Please update harmony.gemini.thinking.level in Settings.`
+            `Harmony: Gemini thinking level "${String(rawThinkingLevel).slice(0, 20)}" is not valid (minimal|low|medium|high|xhigh) — using medium. Please update harmony.gemini.thinking.level in Settings.`
         );
     }
     const safetyPreset = cfg.get<string>('gemini.safety.preset') ?? 'permissive';
@@ -754,38 +754,28 @@ export async function callGeminiNativeStreaming(
     // Convert tools → Gemini functionDeclarations
     const functionDeclarations = convertToolsToGemini(tools);
 
-    // Thinking config is model-gated (Google deprecation notice; classifier and
-    // casing follow):
-    // - 'level'  (Gemini 3+ and -latest aliases): `thinkingLevel` — uppercase API
-    //   enum; `minimal` is mapped to `low`, because several 3.x models don't list
-    //   minimal and Argon documents it as a 400.
+    // Thinking config is model-gated (Google docs; classifier + per-model clamps):
+    // - 'level'  (Gemini 3+, Gemini 4, gemini-helium, and -latest aliases): `thinkingLevel`
+    //   uppercase API enum.
+    //   * `gemini-helium` supports all 5 levels (`minimal`, `low`, `medium`, `high`, `xhigh`).
+    //   * `gemini-4-neon` and `gemini-4-hydrogen` support `low`..`xhigh` (`minimal` -> `low`).
+    //   * `gemini-4-carbon`, `gemini-4-argon`, and `gemini-3.x` clamp `minimal` -> `low` and `xhigh` -> `high`.
     // - 'budget' (Gemini 2.5.x): legacy integer `thinkingBudget` (still supported).
     // - 'none'   (older or unrecognized ids): omit `thinkingConfig` entirely — the
     //   safe default, because new models reject the legacy field with a 400.
-    const thinkingMode = classifyGeminiThinking(model);
-    let effectiveLevel: ThinkingLevel = thinkingLevel === 'minimal' ? 'low' : thinkingLevel;
+    const normalizedModel = normalizeGeminiModelId(model);
+    const thinkingMode = classifyGeminiThinking(normalizedModel);
     const shieldMode = options?.costShieldMode ?? (cfg.get<string>('costShield.mode') as 'auto' | 'manual' | 'off' | undefined) ?? 'auto';
     const adaptiveStepDown = shieldMode === 'auto'
         && (options?.stepIndex ?? 0) > 0
         && options?.isMechanicalStep === true;
-    const isFrontierGemini4 = /(^|[-_.])(argon|carbon|neon)($|[-_.])/i.test(model);
-    if (adaptiveStepDown) {
-        if (isFrontierGemini4) {
-            // Frontier Gemini 4 models (Argon / Carbon / Neon): clamp mechanical follow-up
-            // tool steps directly to 'low' so multi-step loops don't burn frontier thinking budgets.
-            effectiveLevel = 'low';
-        } else if (effectiveLevel === 'high') {
-            effectiveLevel = 'medium';
-        } else if (effectiveLevel === 'medium') {
-            effectiveLevel = 'low';
-        }
-    }
+    const effectiveLevel = resolveEffectiveGeminiThinkingLevel(normalizedModel, thinkingLevel, adaptiveStepDown);
     const thinkingConfig = thinkingMode === 'level'
         ? { thinkingLevel: effectiveLevel.toUpperCase() }
         : thinkingMode === 'budget'
             ? {
-                thinkingBudget: effectiveLevel === 'high' ? 8192
-                    : effectiveLevel === 'low' ? 1024
+                thinkingBudget: (effectiveLevel === 'high' || effectiveLevel === 'xhigh') ? 8192
+                    : (effectiveLevel === 'low' || effectiveLevel === 'minimal') ? 1024
                     : 2048
             }
             : undefined;
@@ -983,23 +973,68 @@ export async function callGeminiNativeStreaming(
 
 // ── Helper: Check if model supports native generateContent ───────────
 
-/** Normalize a Gemini model id: trim, lowercase, strip a leading `models/`. */
+/** Normalize a Gemini model id: trim, lowercase, strip a leading `models/`, and canonicalize Helium aliases. */
 export function normalizeGeminiModelId(model: string): string {
-    return model.trim().toLowerCase().replace(/^models\//, '');
+    const cleaned = model.trim().toLowerCase().replace(/^models\//, '').replace(/^publishers\/google\/models\//, '');
+    if (cleaned === 'gemini-4-helium' || cleaned === 'gemini4helium' || cleaned === 'g4-helium' || cleaned === 'helium') {
+        return 'gemini-helium';
+    }
+    return cleaned;
 }
 
 export type GeminiThinkingMode = 'level' | 'budget' | 'none';
 
 /**
+ * Resolve the model-valid `thinkingLevel` for a Gemini native call:
+ * - `gemini-helium` supports all 5 levels (`minimal`, `low`, `medium`, `high`, `xhigh`),
+ *   and steps down to `minimal` on mechanical follow-up tool loops under Cost Shield.
+ * - `gemini-4-neon` and `gemini-4-hydrogen` support `low`..`xhigh` (`minimal` -> `low`).
+ * - Other level models (`gemini-4-carbon`, `gemini-4-argon`, `gemini-3.x`) clamp
+ *   `minimal` -> `low` and `xhigh` -> `high` to avoid HTTP 400s.
+ */
+export function resolveEffectiveGeminiThinkingLevel(
+    model: string,
+    requested: ThinkingLevel,
+    adaptiveStepDown = false
+): ThinkingLevel {
+    const id = normalizeGeminiModelId(model);
+    const isHelium = /^gemini-helium(?:$|[-_.])/.test(id);
+    const supportsXhigh = isHelium || /(^|[-_.])(neon|hydrogen)($|[-_.])/.test(id);
+    const isFrontierGemini4 = /(^|[-_.])(argon|carbon|neon)($|[-_.])/.test(id);
+
+    let level: ThinkingLevel = requested;
+    if (!isHelium && level === 'minimal') {
+        level = 'low';
+    }
+    if (!supportsXhigh && level === 'xhigh') {
+        level = 'high';
+    }
+
+    if (adaptiveStepDown) {
+        if (isHelium) {
+            level = 'minimal';
+        } else if (isFrontierGemini4) {
+            level = 'low';
+        } else if (level === 'xhigh' || level === 'high') {
+            level = 'medium';
+        } else if (level === 'medium') {
+            level = 'low';
+        }
+    }
+    return level;
+}
+
+/**
  * Classify how a Gemini model wants its thinking config (shared by the native
  * request builder and the route selector):
- * - 'level'  — Gemini 3+ (and gemini-(pro|flash|flash-lite)-latest): `thinkingLevel`.
+ * - 'level'  — Gemini 3+, Gemini 4, unversioned `gemini-helium`, and `gemini-(pro|flash|flash-lite)-latest`: `thinkingLevel`.
  * - 'budget' — Gemini 2.5.x: legacy integer `thinkingBudget`.
  * - 'none'   — older or unrecognized ids: omit thinkingConfig (safe default —
  *              new models 400 on the legacy field, so guessing is the worst choice).
  */
 export function classifyGeminiThinking(model: string): GeminiThinkingMode {
     const id = normalizeGeminiModelId(model);
+    if (/^gemini-helium(?:$|[-_.])/.test(id)) return 'level';
     if (/^gemini-(pro|flash|flash-lite)-latest$/.test(id)) return 'level';
     const m = /^gemini-(\d+)(?:\.(\d+))?/.exec(id);
     if (!m) return 'none';

@@ -83,12 +83,27 @@ export function normalizeSnapshotPath(value: string): string {
     return value.replace(/\\/g, '/').replace(/^\/+/, '');
 }
 
+const SNAPSHOT_SENSITIVE_SEGMENT_RE = /(?:^|[-_.])(?:secret|secrets|credential|credentials|apikey|apikeys|api[-_]?keys?|private[-_]?keys?|access[-_]?keys?|auth[-_]?keys?|secret[-_]?keys?)(?:$|[-_.])/;
+const SNAPSHOT_SENSITIVE_BASENAME_RE = /^(?:\.ssh|\.env(?:\..+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..+)?|authorized_keys(?:\..+)?|known_hosts(?:\..+)?|\.?keys?)$/;
+const SNAPSHOT_SENSITIVE_EXT_RE = /\.(?:pem|key|pfx|p12|kdbx|ppk|p8|jks|keystore|gpg)$/;
+
+function isSensitiveSnapshotSegment(part: string): boolean {
+    return SNAPSHOT_SENSITIVE_SEGMENT_RE.test(part)
+        || SNAPSHOT_SENSITIVE_BASENAME_RE.test(part)
+        || SNAPSHOT_SENSITIVE_EXT_RE.test(part);
+}
+
 export function shouldSkipPreActionSnapshotPath(relativePath: string): boolean {
     const normalized = normalizeSnapshotPath(relativePath).toLowerCase();
     const parts = normalized.split('/').filter(Boolean);
     if (parts.some(part => PRE_ACTION_SNAPSHOT_EXCLUDED_PARTS.has(part))) return true;
-    if (parts.some(part => part.includes('secret') || part.includes('credential') || part.includes('key'))) return true;
-    return PRE_ACTION_SNAPSHOT_EXCLUDED_PREFIXES.some(prefix => normalized === prefix || normalized.startsWith(`${prefix}/`));
+    if (parts.some(isSensitiveSnapshotSegment)) return true;
+    return PRE_ACTION_SNAPSHOT_EXCLUDED_PREFIXES.some(prefix =>
+        normalized === prefix
+        || normalized.startsWith(`${prefix}/`)
+        || normalized.endsWith(`/${prefix}`)
+        || normalized.includes(`/${prefix}/`)
+    );
 }
 
 export function snapshotCopyName(relativePath: string): string {
@@ -115,7 +130,7 @@ export async function createRequiredPreActionSnapshot(root: string, relativePath
     const uniquePaths = Array.from(new Set(relativePaths.map(normalizeSnapshotPath).filter(Boolean))).sort();
     if (uniquePaths.length === 0) return { ok: true, warnings: [] };
 
-    const id = `snapshot-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}-${source}`;
+    const id = `snapshot-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}-${crypto.randomBytes(3).toString('hex')}-${source}`;
     const snapshotDir = path.join(root, '.harmony', 'snapshots', id);
     const filesDir = path.join(snapshotDir, 'files');
     // Configurable max file size for pre-action snapshots (default 2MB)
@@ -135,7 +150,7 @@ export async function createRequiredPreActionSnapshot(root: string, relativePath
             continue;
         }
         const record: PreActionSnapshotRecord = { path: normalized, copied: false };
-        const stat = await fs.stat(targetPath).catch(() => undefined);
+        const stat = await fs.lstat(targetPath).catch(() => undefined);
         if (!stat) {
             record.reason = 'missing before action';
             records.push(record);
@@ -143,6 +158,12 @@ export async function createRequiredPreActionSnapshot(root: string, relativePath
         }
         record.size = stat.size;
         record.mtime = stat.mtime.toISOString();
+        if (stat.isSymbolicLink()) {
+            record.reason = 'symbolic link is excluded from snapshot copy policy — action proceeds without snapshot';
+            warnings.push(`${normalized}: symbolic link skipped from snapshot copy policy — no automatic undo for this path`);
+            records.push(record);
+            continue;
+        }
         if (!stat.isFile()) {
             record.reason = 'not a regular file';
             failures.push(`${normalized}: ${record.reason}`);
@@ -228,8 +249,18 @@ export interface SnapshotRestoreResult {
     missing: string[];
 }
 
+const SAFE_SNAPSHOT_ID_RE = /^snapshot-[0-9A-Za-z._-]+$/;
+
 export async function restoreSnapshotFiles(root: string, snapshotId: string): Promise<SnapshotRestoreResult> {
-    const snapshotDir = path.join(root, '.harmony', 'snapshots', snapshotId);
+    if (!SAFE_SNAPSHOT_ID_RE.test(String(snapshotId || ''))) {
+        throw new Error(`invalid snapshot id: ${snapshotId}`);
+    }
+    const snapshotsBase = path.resolve(root, '.harmony', 'snapshots');
+    const snapshotDir = path.resolve(snapshotsBase, snapshotId);
+    const snapRel = path.relative(snapshotsBase, snapshotDir);
+    if (!snapRel || snapRel.startsWith('..') || path.isAbsolute(snapRel)) {
+        throw new Error(`invalid snapshot path: ${snapshotId}`);
+    }
     const manifestPath = path.join(snapshotDir, 'manifest.json');
     let manifest: { files?: Array<{ path: string; copied?: boolean; copyPath?: string; reason?: string }> };
     try {
@@ -242,18 +273,32 @@ export async function restoreSnapshotFiles(root: string, snapshotId: string): Pr
     const missing: string[] = [];
     for (const record of manifest.files ?? []) {
         const rel = normalizeSnapshotPath(record.path ?? '');
-        if (!rel) { skipped.push('(unknown)'); continue; }
+        if (!rel || shouldSkipPreActionSnapshotPath(rel)) { skipped.push(rel || '(unknown)'); continue; }
         const target = path.resolve(root, rel);
         const targetRel = path.relative(root, target);
         if (!targetRel || targetRel.startsWith('..') || path.isAbsolute(targetRel)) { skipped.push(rel); continue; }
         // File was created by the original action — its inverse is deletion.
         if (!record.copied && record.reason === 'missing before action') {
-            await fs.rm(target, { force: true }).catch(() => undefined);
-            restored.push(`${rel} (deleted)`);
+            try {
+                await fs.rm(target, { force: true });
+                const stillExists = await fs.lstat(target).then(() => true, () => false);
+                if (stillExists) {
+                    skipped.push(rel);
+                } else {
+                    restored.push(`${rel} (deleted)`);
+                }
+            } catch {
+                skipped.push(rel);
+            }
             continue;
         }
         if (!record.copied || !record.copyPath) { skipped.push(rel); continue; }
-        const source = path.join(snapshotDir, record.copyPath);
+        const source = path.resolve(snapshotDir, normalizeSnapshotPath(record.copyPath));
+        const sourceRel = path.relative(snapshotDir, source);
+        if (!sourceRel || sourceRel.startsWith('..') || path.isAbsolute(sourceRel)) {
+            skipped.push(rel);
+            continue;
+        }
         if (!(await fs.stat(source).catch(() => undefined))) { missing.push(rel); continue; }
         await fs.mkdir(path.dirname(target), { recursive: true });
         await fs.copyFile(source, target);

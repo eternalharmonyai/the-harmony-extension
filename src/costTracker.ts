@@ -348,8 +348,8 @@ export function estimateCost(provider: UsageProviderId, model: string, prompt: n
     const lower = model.toLowerCase();
     
     if (provider === 'gemini') {
-        if (lower.includes('flash') || lower.includes('hydrogen')) {
-            pM = 0.075; cM = 0.30; // gemini-flash / gemini-4-hydrogen (approximate local estimate)
+        if (lower.includes('flash') || lower.includes('hydrogen') || lower.includes('helium')) {
+            pM = 0.075; cM = 0.30; // gemini-flash / gemini-4-hydrogen / gemini-helium (approximate local estimate)
         } else if (lower.includes('neon')) {
             pM = 0.60; cM = 2.50; // gemini-4-neon (Pareto-efficient frontier; approximate local estimate — check GCP/AI Studio console)
         } else {
@@ -379,13 +379,15 @@ export function estimateCost(provider: UsageProviderId, model: string, prompt: n
             return undefined;
         }
         if (lower.includes('gpt-4o-mini') || lower.includes('luna')) {
-            pM = 0.15; cM = 0.60;
+            pM = 0.10; cM = 0.50;
         } else if (lower.includes('gpt-4o')) {
             pM = 2.50; cM = 10.00;
         } else if (lower.includes('gpt-5-mini') || lower.includes('terra')) {
-            pM = 0.25; cM = 2.00;
+            pM = 1.00; cM = 5.00;
+        } else if (lower.includes('sol')) {
+            pM = 2.00; cM = 10.00;
         } else if (lower.includes('astra') || lower.includes('gpt-6')) {
-            pM = 2.50; cM = 15.00;
+            pM = 8.00; cM = 40.00;
         } else if (lower.includes('gpt-5')) {
             pM = 1.25; cM = 10.00;
         } else if (/^o\d/.test(lower) || lower.includes('heavy')) {
@@ -394,16 +396,29 @@ export function estimateCost(provider: UsageProviderId, model: string, prompt: n
             return undefined;
         }
     } else if (provider === 'claude') {
-        if (lower.includes('haiku')) {
+        if (lower.includes('haiku-5-5') || lower.includes('haiku-5.5')) {
+            pM = prompt > 100000 ? 0.50 : 0.10;
+            cM = prompt > 100000 ? 2.50 : 0.50;
+        } else if (lower.includes('haiku')) {
             pM = 0.25; cM = 1.25;
-        } else if (lower.includes('opus') || lower.includes('fable')) {
-            pM = 15.00; cM = 75.00;
+        } else if (lower.includes('fable-5-2') || lower.includes('fable-5.2') || lower.includes('mythos-5-2') || lower.includes('mythos-5.2')) {
+            pM = 8.00; cM = 40.00;
+        } else if (lower.includes('opus-5-5') || lower.includes('opus-5.5') || lower.includes('opus-5-6') || lower.includes('opus-5.6')) {
+            pM = 4.00; cM = 20.00;
+        } else if (lower.includes('sonnet-5')) {
+            pM = 2.00; cM = 10.00;
+        } else if (lower.includes('opus') || lower.includes('fable') || lower.includes('mythos')) {
+            pM = 10.00; cM = 50.00;
         } else {
             pM = 3.00; cM = 15.00;
         }
     } else if (provider === 'openrouter') {
         if (lower.includes(':free')) {
             pM = 0; cM = 0;
+        } else if (lower.includes('kimi-k3.2-flash')) {
+            pM = 0.30; cM = 1.20;
+        } else if (lower.includes('hy4.1-flash')) {
+            pM = 0.035; cM = 0.1405;
         } else {
             return undefined;
         }
@@ -418,7 +433,19 @@ export function estimateCost(provider: UsageProviderId, model: string, prompt: n
             return undefined;
         }
     } else if (provider === 'moonshot') {
-        return undefined;
+        if (lower.includes('kimi-k3.2-flash')) {
+            pM = 0.30; cM = 1.20;
+        } else if (lower.includes('kimi-k3.1-pro')) {
+            pM = 2.00; cM = 10.00;
+        } else {
+            return undefined;
+        }
+    } else if (provider === 'tencent') {
+        if (lower.includes('hy4.1-flash')) {
+            pM = 0.035; cM = 0.1405;
+        } else {
+            return undefined;
+        }
     } else {
         return undefined;
     }

@@ -10,10 +10,10 @@ import { estimateCost } from './costTracker';
 import { withOperationLock } from './operationLocks';
 import { concertSpeak, concertCheck, formatConcertCheck } from './concertHall';
 import { createDeliberationRecord, gateAllFindings, postFindingToDeliberation, checkDeliberationRoom, formatDeliberationSummary, requiresHumanEscalation, getUnresolvedEscalations } from './deliberation';
+import { isPrivatePlanningPath } from './privatePathPolicy';
 
 const SWARM_DIR = '.harmony/swarm';
 const CUSTOM_ROLES_PATH = '.harmony/swarm/custom-roles.json';
-const PRIVATE_PLANNING_EXT = `.${'fa'}${'mily'}.md`;
 
 // ── Custom Roles ────────────────────────────────────────────────────────
 // Stored in .harmony/swarm/custom-roles.json.
@@ -586,7 +586,7 @@ function safeSwarmId(input: string): string {
 
 function isBlockedScopePath(inputPath: string): boolean {
     const lower = normalizeScopePath(inputPath).toLowerCase();
-    return lower.includes('/.harmony/') || lower.startsWith('.harmony/') || lower.endsWith(PRIVATE_PLANNING_EXT) || lower.includes('/.git/') || lower.startsWith('.git/');
+    return lower.includes('/.harmony/') || lower.startsWith('.harmony/') || isPrivatePlanningPath(lower, workspaceRoot()) || lower.includes('/.git/') || lower.startsWith('.git/');
 }
 
 function isSecretLookingPath(inputPath: string): boolean {
@@ -965,7 +965,7 @@ async function walkForSwarm(root: string, maxFiles: number): Promise<string[]> {
         if (depth > 5 || files.length >= maxFiles) return;
         const entries = await fs.readdir(absDir, { withFileTypes: true }).catch(() => []);
         for (const entry of entries) {
-            if (files.length >= maxFiles || excludes.has(entry.name) || entry.name.endsWith(PRIVATE_PLANNING_EXT)) continue;
+            if (files.length >= maxFiles || excludes.has(entry.name) || isPrivatePlanningPath(entry.name, root)) continue;
             const abs = path.join(absDir, entry.name);
             const rel = path.relative(root, abs).replace(/\\/g, '/');
             if (entry.isDirectory()) await walk(abs, depth + 1);

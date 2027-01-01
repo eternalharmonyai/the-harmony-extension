@@ -14,6 +14,7 @@
  *  4. Verifies prominent top-of-README user billing responsibility & non-affiliation notices.
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -31,11 +32,16 @@ function check(label, ok, detail) {
     }
 }
 
+// Every public release notes pair is covered without editing this list.
+const RELEASE_NOTE_FILES = fs
+    .readdirSync(ROOT)
+    .filter((f) => /^release-notes-v\d+\.\d+\.\d+(\.zh)?\.md$/i.test(f))
+    .sort();
+
 const DOC_AND_LOCALE_FILES = [
     'README.md',
     'README.zh-CN.md',
-    'release-notes-v0.4.17.md',
-    'release-notes-v0.4.17.zh.md',
+    ...RELEASE_NOTE_FILES,
     'locales/en.json',
     'locales/zh.json',
     'package.json',
@@ -57,7 +63,7 @@ const UI_AND_SOURCE_FILES = [
 ];
 
 const FORBIDDEN_PATTERNS = [
-    { label: 'no "Cost Shield" financial-warranty heading/label', re: /\bCost\s+Shield\b|\bCost-Shield\b|\bCOST[- ]SHIELD\b/ },
+    { label: 'no "Cost Shield" financial-warranty heading/label', re: /\b[Cc]ost\s+[Ss]hield\b|\bCost-Shield\b|\bCOST[- ]SHIELD\b/ },
     { label: 'no Chinese "费用护盾 / 成本护盾" label', re: /费用护盾|成本护盾/ },
     { label: 'no "Sovereign Gems" / "Gems Sanctuary" branding', re: /\bSovereign[- ]Gems?\b|\bGems?\s+Sanctuary\b|主权\s*Gems?\s*圣殿/i },
     { label: 'no third-party gemini.google.com scraper URL', re: /gemini\.google\.com\/(?:app\/)?gems/i },
@@ -65,6 +71,42 @@ const FORBIDDEN_PATTERNS = [
     { label: 'no "partial writes are impossible / without data loss" absolute', re: /partial writes are impossible|without data loss|no data loss|部分写入不可能发生|不可能出现部分写入|不会丢失数据/i },
     { label: 'no "no other AI coding ... offers today" comparative claim', re: /no other AI coding (?:collaborator|assistant) offers today/i },
 ];
+
+function loadLocalEditorialRules() {
+    const candidates = [];
+    if (process.env.HARMONY_EDITORIAL_RULES_FILE) {
+        candidates.push(process.env.HARMONY_EDITORIAL_RULES_FILE);
+    }
+    try {
+        const home = os.homedir();
+        if (home) {
+            candidates.push(path.join(home, '.harmony-checks', 'editorial-rules.txt'));
+        }
+    } catch { /* ignore */ }
+    candidates.push(path.join(ROOT, '.harmony', 'editorial-rules.txt'));
+
+    const rules = [];
+    const seen = new Set();
+    for (const file of candidates) {
+        if (!file || !fs.existsSync(file)) continue;
+        const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+        for (const raw of lines) {
+            const line = raw.trim();
+            if (!line || line.startsWith('#')) continue;
+            const tabIdx = line.indexOf('\t');
+            const label = tabIdx > 0 ? line.slice(0, tabIdx).trim() : 'local editorial rule';
+            const expr = tabIdx > 0 ? line.slice(tabIdx + 1).trim() : line;
+            if (!expr || seen.has(expr)) continue;
+            try {
+                rules.push({ label, re: new RegExp(expr, 'i') });
+                seen.add(expr);
+            } catch { /* ignore invalid local regex */ }
+        }
+    }
+    return rules;
+}
+
+const LOCAL_EDITORIAL_RULES = loadLocalEditorialRules();
 
 function stripLineCommentsInCode(raw, isCodeFile) {
     if (!isCodeFile) return raw;
@@ -84,10 +126,12 @@ for (const rel of [...DOC_AND_LOCALE_FILES, ...UI_AND_SOURCE_FILES]) {
     }
     const rawText = fs.readFileSync(abs, 'utf8');
     const isCode = rel.endsWith('.ts') || rel.endsWith('.js');
-    // On prismSanctuary.ts & gemSanctuary.ts, inspect comments too so docblocks stay clean!
     const inspectCommentsToo = rel === 'src/prismSanctuary.ts' || rel === 'src/gemSanctuary.ts';
     const text = stripLineCommentsInCode(rawText, isCode && !inspectCommentsToo);
-    for (const rule of FORBIDDEN_PATTERNS) {
+    const activeRules = DOC_AND_LOCALE_FILES.includes(rel)
+        ? [...FORBIDDEN_PATTERNS, ...LOCAL_EDITORIAL_RULES]
+        : FORBIDDEN_PATTERNS;
+    for (const rule of activeRules) {
         const hit = rule.re.exec(text);
         if (hit) {
             const lineNum = text.slice(0, hit.index).split('\n').length;
@@ -132,7 +176,7 @@ if (fs.existsSync(readmeEnPath) && fs.existsSync(readmeZhPath)) {
 
 const sidebarSrc = fs.readFileSync(path.join(ROOT, 'src', 'sidebar.ts'), 'utf8');
 check(
-    'Concert Board preserves lastConcertData across Phase 3 refreshes and guards __concertBoardEnriched',
+    'Concert Board preserves lastConcertData across refreshes and guards __concertBoardEnriched',
     sidebarSrc.includes('private lastConcertData:') &&
         sidebarSrc.includes('Promise.resolve(this.lastConcertData)') &&
         sidebarSrc.includes('if (!window.__concertBoardEnriched || hasEnrichedIncoming)')

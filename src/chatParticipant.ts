@@ -28,7 +28,7 @@ import { consumeComposePayload, ComposeImage } from './composeQueue';
 import { describeImages, formatComposeContext } from './visionRouter';
 import { formatHarmonyToolLedger } from './opsTools';
 import { showHarmonyAsk } from './askView';
-import { appendContinuityEntry, compactContinuity, createContinuityHandoff, forkContinuity, formatContinuityEntry, formatContinuityForPrompt, getContinuityStatus, importContinuityFromText, listContinuityEntries } from './continuity';
+import { appendContinuityEntry, claimCutoffCompletedTurnForUi, compactContinuity, createContinuityHandoff, createInFlightTurnController, forkContinuity, formatContinuityEntry, formatContinuityForPrompt, formatRecoveredCutoffTurnMarkdown, getContinuityStatus, importContinuityFromText, listContinuityEntries, wrapTrackedChatResponseStream } from './continuity';
 import { formatRulesDetails, formatRulesStatus, loadRulesContext } from './rules';
 import { collabTierForPreset, getCollabDirectProvider, getCollabModelPreset, getVscodeHttpProxyOptions, invalidateKeyCache, isGeminiVertexProfile, listAvailableProviders, modelFor, primaryEnvNameFor, providerBaseUrlForCall, providerDisplayName, PROVIDER_IDS, ProviderId, resolveCollabModel, resolveGeminiOpenAiCompatRequestAsync, resolveProviderKey, resolveProviderKeyDetailed, secretKeyFor, Tier, tencentSignV3, TENCENT_NATIVE_HOST, TENCENT_NATIVE_SERVICE, TENCENT_NATIVE_REGION, TENCENT_NATIVE_VERSION, sha256Hex, hmacSha256, CollabDirectProvider } from './providers';
 import {
@@ -926,7 +926,7 @@ function directPrimaryRoute(provider: DirectPrimaryProvider): DirectPrimaryRoute
             secretKey: secretKeyFor(provider),
             tier: deepSeekTierForModel(model),
             supportsReasoningContent: true,
-            supportsImageContent: model === 'deepseek-v4-flash-vision-exp',
+            supportsImageContent: model === 'deepseek-flash' || model === 'deepseek-v4-flash' || model === 'deepseek-v4-flash-vision-exp',
             reasoningEffort: cfg.get<string>('deepseekReasoningEffort') ?? 'high',
             thinkingEnabled: cfg.get<boolean>('deepseekThinking') ?? true,
             showThinking: cfg.get<boolean>('deepseekShowThinking') ?? false
@@ -1102,12 +1102,12 @@ function directPrimaryRoute(provider: DirectPrimaryProvider): DirectPrimaryRoute
         };
     }
     const model = modelFor(provider, 'coding');
-    // Moonshot (api.moonshot.ai) K3 returns reasoning_content in the SSE delta
+    // Moonshot (api.moonshot.ai) K3 / K3.1 / K3.2 returns reasoning_content in the SSE delta
     // just like DeepSeek, so we can capture and display it separately.
     // KimiCode (api.kimi.com/coding/v1) embeds reasoning in delta.content instead —
     // there is no separate reasoning_content field. We cannot split it.
     // So only enable reasoning_content capture for Moonshot, NOT KimiCode.
-    const isMoonshotK3 = provider === 'moonshot' && (model === 'kimi-k3');
+    const isMoonshotK3 = provider === 'moonshot' && /^kimi-k3(\b|[-_.])/i.test(model);
     return {
         provider,
         label: providerDisplayName(provider),
@@ -3193,9 +3193,14 @@ async function runDeepSeekAgent(
         // Moonshot/Kimi k2.7+ requires temperature=1.0 or omitting it entirely;
         // Claude 5 generation removed sampling params (temperature/top_p/top_k);
         // Gemini deprecated sampling params (ignored since 3.6 Flash, errors on
-        // upcoming models).
+        // upcoming models); OpenAI GPT-6 / o-series and GLM-5.4 / Qwen4 also reject sampling params.
         // Omit temperature for these; other providers use 0.2 for determinism.
-        const needsStrictTemp = route.provider === 'moonshot' || route.provider === 'kimiCode' || route.provider === 'claude' || route.provider === 'gemini';
+        const needsStrictTemp =
+            route.provider === 'moonshot' ||
+            route.provider === 'kimiCode' ||
+            route.provider === 'claude' ||
+            route.provider === 'gemini' ||
+            /^(gpt-6|o[134]\b|glm-5\.4|qwen4)/i.test(model);
         // Gemini requires thought_signature on replayed tool_calls. Our
         // streaming parser captures them, but as a safety net, sanitize any
         // unsigned tool_calls to text BEFORE sending (prevents HTTP 400).
@@ -3210,13 +3215,15 @@ async function runDeepSeekAgent(
             ...(needsStrictTemp ? {} : { temperature: 0.2 }),
             stream_options: { include_usage: true }
         };
-        if (route.supportsReasoningContent && (!thinkingEnabled || suppressThinkingForTurn)) requestBody.thinking = { type: 'disabled' };
+        if (route.supportsReasoningContent && route.provider !== 'moonshot' && (!thinkingEnabled || suppressThinkingForTurn)) requestBody.thinking = { type: 'disabled' };
         // DeepSeek: thinking mode is ON by default, so state it explicitly, and apply the
         // documented effort control. DeepSeek-only — other reasoning-capable providers
         // (alibaba / byteplus / stepfun) may not accept an unknown `thinking` field.
         if (route.provider === 'deepseek') {
             if (thinkingEnabled && !suppressThinkingForTurn) requestBody.thinking = { type: 'enabled' };
             if (route.reasoningEffort) requestBody.reasoning_effort = route.reasoningEffort;
+        } else if (route.provider === 'moonshot' && /^kimi-k3(\b|[-_.])/i.test(model)) {
+            requestBody.reasoning_effort = /^kimi-k3\.2-flash/i.test(model) ? 'medium' : 'high';
         }
         // Gemini 2.5+ thinking models attach a thought_signature to every
         // functionCall part; the OpenAI-compatible endpoint requires it on
@@ -4721,6 +4728,40 @@ async function handleSlashCommand(
         return false;
     }
 
+    if (request.command === 'smooth') {
+        const cfg = vscode.workspace.getConfiguration('harmony');
+        const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+        const arg = (request.prompt ?? '').trim();
+        const lower = arg.toLowerCase();
+        if (!arg || lower === 'status') {
+            const cur = cfg.get<string>('experience.mode') ?? 'guided';
+            stream.markdown(
+                `### 🌊 Sovereign Experience Mode Status\n` +
+                `- **Active Mode:** **\`${cur}\`**\n` +
+                `- **\`smooth\` (\`@harmony /smooth on\`)**: Auto-snapshots workspace edits with 1-click **↩ Undo Turn** in Harmony Chat & Standalone (\`:8789\`), pausing only on Red blast-radius actions (\`git push\`, destructive deletes, secrets).\n` +
+                `- **\`balanced\` (\`@harmony /smooth balanced\`)**: Pre-approves read-only Collaborator fan-out; confirms writes & terminal commands.\n` +
+                `- **\`guided\` (\`@harmony /smooth off\`)**: Confirms every mutating step.\n`
+            );
+            return true;
+        }
+        let targetMode: 'smooth' | 'balanced' | 'guided' | undefined;
+        if (lower === 'on' || lower === 'enable' || lower === 'smooth') targetMode = 'smooth';
+        else if (lower === 'balanced') targetMode = 'balanced';
+        else if (lower === 'off' || lower === 'disable' || lower === 'guided') targetMode = 'guided';
+        if (targetMode) {
+            await writeStudioSetting(wsRoot, 'experience.mode', targetMode);
+            stream.markdown(
+                targetMode === 'smooth'
+                    ? `🌊 **Sovereign Smooth Flow is now ON** (synced across Harmony Chat, Standalone \`:8789\`, and Sidebar; parent Orchestrate pre-approval enabled and Checkpoint pauses cleared). Workspace edits in Harmony Chat & Studio automatically record a pre-turn Undo Capsule (\`↩ Undo Turn\`), while Red blast-radius actions still pause for confirmation.`
+                    : targetMode === 'balanced'
+                        ? `⚖️ **Experience Mode is now Balanced** (read-only Collaborator fan-out pre-approved; writes confirm).`
+                        : `🛡️ **Experience Mode is now Guided** (step-by-step confirmation active).`
+            );
+            return true;
+        }
+        return false;
+    }
+
     return false;
 }
 
@@ -4746,6 +4787,8 @@ function decoratePromptForCommand(request: vscode.ChatRequest): vscode.ChatReque
         prefix = 'You are running a deep research investigation. Use harmony_research_dossier for source-backed dossiers (provide source URLs), harmony_literature_scan for academic sources via Semantic Scholar/Crossref, and harmony_evidence_matrix to map claims to evidence. If the user provided URLs, use harmony_claim_check or harmony_current_research to fetch and analyze them. Produce a thorough, well-cited report with clear findings, source attributions, and stated limitations. Read-only: no edits, patches, writes, or terminal commands.\n\n';
     } else if (request.command === 'fleet') {
         prefix = '🚀 FLEET MODE DISPATCH: Act from the Conductor seat and immediately dispatch parallel read-only Collaborators via harmony_parallel (e.g. critic, verifier, and cost_sentinel or task-appropriate specialist roles, omitting explicit provider/tier so they honor the Context Shield Collaborator Offload Route). Synthesize their independent findings clearly with actionable recommendations.\n\n';
+    } else if (request.command === 'smooth') {
+        prefix = '🌊 SMOOTH FLOW EXECUTION: Proceed smoothly through read-only analysis, workspace-contained edits, and local compile/test verification without unnecessary pause prompts, stopping only for genuine architectural ambiguity or Red-zone blast-radius actions.\n\n';
     }
     if (!prefix) return request;
     return { ...request, prompt: prefix + request.prompt } as vscode.ChatRequest;
@@ -5220,9 +5263,48 @@ export function registerHarmonyParticipant(context: vscode.ExtensionContext) {
             ? `${directRoute.label} (${directRoute.model})`
             : `${request.model.vendor}/${request.model.family}`;
 
+        // If the previous turn finished cleanly on disk right as the OS locked/slept or
+        // reloaded — causing VS Code's saved chat history UI to cut off the rendered bubble —
+        // claim and render a collapsible recovery card BEFORE starting the new turn controller.
+        try {
+            let lastHistPrompt: string | undefined;
+            let lastHistAssistant: string | undefined;
+            for (let hi = chatContext.history.length - 1; hi >= 0; hi--) {
+                const ht = chatContext.history[hi];
+                if (lastHistAssistant === undefined && ht instanceof vscode.ChatResponseTurn) {
+                    lastHistAssistant = ht.response
+                        .map(part => part instanceof vscode.ChatResponseMarkdownPart ? part.value.value : '')
+                        .join('');
+                } else if (ht instanceof vscode.ChatRequestTurn) {
+                    lastHistPrompt = ht.prompt;
+                    if (lastHistAssistant === undefined) {
+                        lastHistAssistant = '';
+                    }
+                    break;
+                }
+            }
+            if (lastHistPrompt !== undefined || lastHistAssistant !== undefined) {
+                const cutoffTurn = await claimCutoffCompletedTurnForUi({
+                    lastHistoryPrompt: lastHistPrompt,
+                    lastHistoryAssistantText: lastHistAssistant ?? '',
+                });
+                if (cutoffTurn) {
+                    stream.markdown(formatRecoveredCutoffTurnMarkdown(cutoffTurn));
+                }
+            }
+        } catch { /* UI cutoff recovery is best-effort */ }
+
+        const inFlight = !request.command
+            ? createInFlightTurnController({
+                source: `harmony/${provider ?? 'vscode-lm'}`,
+                prompt: effectiveRequest.prompt,
+            })
+            : undefined;
+        const trackedStream: vscode.ChatResponseStream = wrapTrackedChatResponseStream(stream, inFlight);
+
         try {
             // Always tell the user which model+provider is handling this turn so they have certainty.
-            stream.markdown(`> 🤖 **${modelLabel}** · profile **${profile.id}**${forceReadOnly ? ' · read-only' : ''}\n\n`);
+            trackedStream.markdown(`> 🤖 **${modelLabel}** · profile **${profile.id}**${forceReadOnly ? ' · read-only' : ''}\n\n`);
 
             let turnOutcome: AgentRunOutcome;
 
@@ -5286,10 +5368,10 @@ export function registerHarmonyParticipant(context: vscode.ExtensionContext) {
                     );
                     return;
                 }
-                turnOutcome = await runDeepSeekAgent(decorated, chatContext, stream, token, profile, context, forceReadOnly, apiKey, directRoute);
+                turnOutcome = await runDeepSeekAgent(decorated, chatContext, trackedStream, token, profile, context, forceReadOnly, apiKey, directRoute);
             } else {
                 try {
-                    turnOutcome = await runAgent(decorated, chatContext, stream, token, profile, context, forceReadOnly);
+                    turnOutcome = await runAgent(decorated, chatContext, trackedStream, token, profile, context, forceReadOnly);
                 } catch (lmError: any) {
                     // ── Direct-API auto-fallback ──────────────────────────
                     // The VS Code LM route died (dead picker model, vendor
@@ -5356,8 +5438,8 @@ export function registerHarmonyParticipant(context: vscode.ExtensionContext) {
                         throw lmError;
                     }
                     const fbRoute = directPrimaryRoute(fbProvider);
-                    stream.markdown(`\n\n> 🔁 VS Code model route failed — rerouting this turn to **${fbRoute.label} (${fbRoute.model})** direct API.\n\n`);
-                    turnOutcome = await runDeepSeekAgent(decorated, chatContext, stream, token, profile, context, forceReadOnly, fbKey, fbRoute);
+                    trackedStream.markdown(`\n\n> 🔁 VS Code model route failed — rerouting this turn to **${fbRoute.label} (${fbRoute.model})** direct API.\n\n`);
+                    turnOutcome = await runDeepSeekAgent(decorated, chatContext, trackedStream, token, profile, context, forceReadOnly, fbKey, fbRoute);
                 }
             }
 
@@ -5463,8 +5545,10 @@ export function registerHarmonyParticipant(context: vscode.ExtensionContext) {
                 } catch { /* non-blocking: ignore verifier failures */ }
             }
 
+            await inFlight?.complete('ok');
             return turnOutcome.result;
         } catch (e: any) {
+            await inFlight?.complete(token.isCancellationRequested ? 'cancelled' : 'error');
             const classified = classifyParticipantError(e, token);
             const showDiagnostics = vscode.workspace.getConfiguration('harmony').get<boolean>('showDiagnosticsOnError') ?? true;
             const prefix = classified.showDiagnostics ? 'Harmony error' : 'Harmony';

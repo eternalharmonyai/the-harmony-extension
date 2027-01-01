@@ -4,16 +4,11 @@
 // Gate: snapshot copy policy must never become a write policy, and .harmony documents must keep
 // a real undo path.
 //
-// HISTORY (2026-11-20):
-//   1. createRequiredPreActionSnapshot pushed policy-excluded paths into `failures`, which aborts
-//      the snapshot and makes EVERY caller refuse the action. Net effect: an EXISTING file under
-//      .harmony/ could not be edited at all, while a NEW file in the same directory edited fine.
-//   2. A blanket `.harmony` segment exclude also meant our own notes/plans had NO snapshot at all.
-//
-// This gate proves all four properties:
+// Invariants verified by this gate:
 //   A. A policy-excluded path still PROCEEDS (with a warning) — it must never refuse the action.
-//   B. .harmony documents ARE snapshotted, so they have a real undo path.
-//   C. Dangerous subtrees (snapshot stores, live state, private) are still excluded.
+//   B. .harmony static documents (.harmony/notes, .harmony/plans, .harmony/handoffs) ARE snapshotted,
+//      so they retain a real undo path.
+//   C. Dangerous subtrees (snapshot stores, live state, private material) remain excluded.
 //   D. Genuine failures still abort — the safety boundary is intact.
 //   E. The two hand-maintained copies (src/snapshotUtils.ts and bin/harmony-cli.js) agree.
 
@@ -131,9 +126,15 @@ function write(rel, content) {
 }
 
 write('.harmony/notes/existing.md', '# prior content\n');            // must be COPIED now
+write('.harmony/notes/keyboard-shortcuts.md', '# shortcuts\n');      // must NOT false-positive on "key" substring
+write('packages/subapp/.harmony/notes/nested.md', '# nested note\n');// nested static note must be COPIED
 write('.harmony/plans/plan.md', '# plan\n');                        // must be COPIED now
 write('.harmony/snapshots/s1/manifest.json', '{"files":[]}\n');     // recursion — excluded
 write('.harmony/continuity/ledger.jsonl', '{"x":1}\n');             // live state — excluded
+write('packages/subapp/.harmony/continuity/ledger.jsonl', '{"x":2}\n'); // nested live state — excluded (Rule 2)
+write('certs/local-dev.key', 'PRIVATE KEY\n');                       // real .key file — excluded
+write('config/api-key.json', '{"k":"x"}\n');                         // real api-key file — excluded
+write('.env.production.local', 'SECRET=1\n');                        // .env file — excluded
 write('.harmony/private/terms.json', '{"t":[]}\n');                 // private — excluded
 write('.harmony/todo.json', '{"items":[]}\n');                      // live state file — excluded
 write('.harmony/hygiene/bundled.exe', 'MZ'.repeat(64));             // bundled binary — excluded
@@ -146,9 +147,9 @@ write('docs/oversize.txt', 'x'.repeat(300 * 1024));                 // over the 
 const snap = (rel, label) => mod.createRequiredPreActionSnapshot(tmpRoot, [rel], label, 'vscode');
 
 (async () => {
-    // A + B: the original defect, and the narrowing that gives real undo.
+    // A + B: policy-excluded vs static .harmony document paths.
     const notes = await snap('.harmony/notes/existing.md', 'gate: document under .harmony');
-    check('A: excluded path no longer refuses the action (it would have aborted)', notes.ok === true,
+    check('A: static .harmony document path proceeds cleanly', notes.ok === true,
         notes.ok ? 'proceeded' : `refused: ${String(notes.message).slice(0, 120)}`);
     check('B: .harmony/notes is now snapshotted, so it has a real undo path',
         notes.ok === true && notes.snapshot && notes.snapshot.copied === 1 &&
@@ -159,10 +160,22 @@ const snap = (rel, label) => mod.createRequiredPreActionSnapshot(tmpRoot, [rel],
     check('B: .harmony/plans is snapshotted too',
         plans.ok === true && plans.snapshot && plans.snapshot.copied === 1 && plans.warnings.length === 0);
 
+    const kbNotes = await snap('.harmony/notes/keyboard-shortcuts.md', 'gate: keyboard-shortcuts note');
+    check('B: .harmony/notes/keyboard-shortcuts.md is snapshotted (no false-positive on "key" substring)',
+        kbNotes.ok === true && kbNotes.snapshot && kbNotes.snapshot.copied === 1 && kbNotes.warnings.length === 0);
+
+    const nestedNotes = await snap('packages/subapp/.harmony/notes/nested.md', 'gate: nested .harmony/notes');
+    check('B: nested packages/subapp/.harmony/notes/nested.md is snapshotted',
+        nestedNotes.ok === true && nestedNotes.snapshot && nestedNotes.snapshot.copied === 1 && nestedNotes.warnings.length === 0);
+
     // C: dangerous subtrees stay excluded, and each skip is disclosed.
     const skipCases = [
         ['.harmony/snapshots/s1/manifest.json', 'snapshot store (recursion)'],
         ['.harmony/continuity/ledger.jsonl', 'live-written state'],
+        ['packages/subapp/.harmony/continuity/ledger.jsonl', 'nested .harmony live-written state (Rule 2)'],
+        ['certs/local-dev.key', 'sensitive .key file'],
+        ['config/api-key.json', 'sensitive api-key token segment'],
+        ['.env.production.local', 'sensitive .env file'],
         ['.harmony/private/terms.json', 'private material'],
         ['.harmony/todo.json', 'live-written state file'],
         ['.harmony/hygiene/bundled.exe', 'bundled binary (measured 29 MB)'],
@@ -193,6 +206,21 @@ const snap = (rel, label) => mod.createRequiredPreActionSnapshot(tmpRoot, [rel],
         oversize.ok === true && oversize.warnings.length === 1 &&
         /exceeds the \d+ byte snapshot limit/.test(oversize.warnings[0]),
         oversize.ok ? JSON.stringify(oversize.warnings) : 'n/a');
+
+    // Real undo round-trip on .harmony/notes/existing.md + traversal rejection
+    write('.harmony/notes/existing.md', '# modified content\n');
+    const restoredNotes = await mod.restoreSnapshotFiles(tmpRoot, notes.snapshot.id);
+    check('B-restore: restoreSnapshotFiles restores .harmony/notes/existing.md byte-for-byte',
+        restoredNotes.restored.includes('.harmony/notes/existing.md') &&
+        fs.readFileSync(path.join(tmpRoot, '.harmony/notes/existing.md'), 'utf8') === '# prior content\n');
+
+    let rejectedBadId = false;
+    try {
+        await mod.restoreSnapshotFiles(tmpRoot, '../escape');
+    } catch {
+        rejectedBadId = true;
+    }
+    check('D-restore: restoreSnapshotFiles rejects path-traversal snapshot IDs', rejectedBadId === true);
 
     // D: negative control — a real failure must still abort.
     const escape = await snap('../escape.md', 'gate: path outside workspace');

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { getPrivatePlanningExtensions, isPrivatePlanningPath } from './privatePathPolicy';
 
 export interface RuleAnchor {
     path: string;
@@ -11,10 +12,9 @@ export interface RuleAnchor {
 }
 
 const PUBLIC_ROOT_ANCHORS = ['AGENTS.md', 'GEMINI.md', 'HARMONY.md'];
-const PRIVATE_PLANNING_EXT = `.${'fa'}${'mily'}.md`;
-const LEGACY_INCLUDE_PRIVATE_SETTING = `rules.include${'Fa'}${'mily'}Files`;
-const PRIVATE_ROOT_ANCHORS = ['HARMONY', 'ROADMAP', 'PLAN'].map(name => `${name}${PRIVATE_PLANNING_EXT}`);
-const RULE_EXCLUDE = '{**/node_modules/**,**/out/**,**/dist/**,**/build/**,**/_extract_*/**,**/_temp_extract_*/**,**/_backups*/**,**/.git/**}';
+const PRIVATE_ROOT_ANCHOR_STEMS = ['HARMONY', 'ROADMAP', 'PLAN'];
+const RULE_EXCLUDE = '{**/node_modules/**,**/out/**,**/dist/**,**/build/**,**/target/**,**/.venv/**,**/venv/**,**/.cache/**,**/.next/**,**/__pycache__/**,**/_extract_*/**,**/_temp_extract_*/**,**/_backups*/**,**/.git/**}';
+const PRIVATE_RULE_EXCLUDE = '{**/node_modules/**,**/out/**,**/dist/**,**/build/**,**/target/**,**/.venv/**,**/venv/**,**/.cache/**,**/.next/**,**/__pycache__/**,**/_extract_*/**,**/_temp_extract_*/**,**/_backups*/**,**/.git/**,**/.harmony/**}';
 
 function cfg() {
     return vscode.workspace.getConfiguration('harmony');
@@ -25,8 +25,7 @@ function rulesEnabled(): boolean {
 }
 
 function includePrivateFiles(): boolean {
-    const config = cfg();
-    return config.get<boolean>('rules.includePrivateFiles') ?? config.get<boolean>(LEGACY_INCLUDE_PRIVATE_SETTING) ?? false;
+    return cfg().get<boolean>('rules.includePrivateFiles') ?? false;
 }
 
 function maxRulesChars(): number {
@@ -38,7 +37,8 @@ function workspaceFolders(): readonly vscode.WorkspaceFolder[] {
 }
 
 function rel(uri: vscode.Uri): string {
-    return vscode.workspace.asRelativePath(uri, false).replace(/\\/g, '/');
+    const includeFolder = workspaceFolders().length > 1;
+    return vscode.workspace.asRelativePath(uri, includeFolder).replace(/\\/g, '/');
 }
 
 async function uriExists(uri: vscode.Uri): Promise<boolean> {
@@ -50,81 +50,122 @@ async function uriExists(uri: vscode.Uri): Promise<boolean> {
     }
 }
 
-async function collectAnchorUris(): Promise<vscode.Uri[]> {
-    const uris: vscode.Uri[] = [];
+interface CollectedAnchorUri {
+    uri: vscode.Uri;
+    folderRoot: string;
+    priority: number;
+}
+
+function canonicalFsKey(uri: vscode.Uri): string {
+    const resolved = path.resolve(uri.fsPath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+async function collectAnchorUris(): Promise<CollectedAnchorUri[]> {
+    const items: CollectedAnchorUri[] = [];
     const seen = new Set<string>();
-    const add = (uri: vscode.Uri) => {
-        const key = uri.toString();
+    const add = (uri: vscode.Uri, folderRoot: string, priority: number) => {
+        const key = canonicalFsKey(uri);
         if (!seen.has(key)) {
             seen.add(key);
-            uris.push(uri);
+            items.push({ uri, folderRoot, priority });
         }
     };
 
     for (const folder of workspaceFolders()) {
+        const folderRoot = folder.uri.fsPath;
+        const privateExts = getPrivatePlanningExtensions(folderRoot);
         for (const name of PUBLIC_ROOT_ANCHORS) {
             const uri = vscode.Uri.joinPath(folder.uri, name);
-            if (await uriExists(uri)) add(uri);
+            if (await uriExists(uri)) add(uri, folderRoot, 0);
         }
-        for (const name of PRIVATE_ROOT_ANCHORS) {
-            const uri = vscode.Uri.joinPath(folder.uri, name);
-            if (await uriExists(uri)) add(uri);
+        for (const stem of PRIVATE_ROOT_ANCHOR_STEMS) {
+            for (const ext of privateExts) {
+                const uri = vscode.Uri.joinPath(folder.uri, `${stem}${ext}`);
+                if (await uriExists(uri)) add(uri, folderRoot, 1);
+            }
         }
         const publicRuleUris = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '.harmony/rules/**/*.md'), RULE_EXCLUDE, 30);
-        publicRuleUris.forEach(add);
-        const privateUris = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/*${PRIVATE_PLANNING_EXT}`), RULE_EXCLUDE, 30);
-        privateUris.forEach(add);
+        publicRuleUris.forEach(u => add(u, folderRoot, 2));
+        for (const ext of privateExts) {
+            const privateUris = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, `**/*${ext}`), PRIVATE_RULE_EXCLUDE, 30);
+            privateUris.forEach(u => add(u, folderRoot, 3));
+        }
     }
-    return uris.sort((a, b) => rel(a).localeCompare(rel(b)));
+    return items.sort((a, b) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        const pa = rel(a.uri);
+        const pb = rel(b.uri);
+        return pa < pb ? -1 : pa > pb ? 1 : 0;
+    });
 }
 
-export async function discoverRuleAnchors(): Promise<RuleAnchor[]> {
+interface DiscoveredRuleAnchorEntry {
+    anchor: RuleAnchor;
+    uri: vscode.Uri;
+}
+
+async function discoverRuleAnchorEntries(options?: { includePrivateFiles?: boolean }): Promise<DiscoveredRuleAnchorEntry[]> {
     if (!rulesEnabled()) return [];
-    const allowPrivate = includePrivateFiles();
-    const uris = await collectAnchorUris();
-    const anchors: RuleAnchor[] = [];
-    for (const uri of uris) {
+    const allowPrivate = options?.includePrivateFiles ?? includePrivateFiles();
+    const collected = await collectAnchorUris();
+    const entries: DiscoveredRuleAnchorEntry[] = [];
+    for (const { uri, folderRoot } of collected) {
         const anchorPath = rel(uri);
-        const privatePlanning = anchorPath.toLowerCase().endsWith(PRIVATE_PLANNING_EXT);
+        const privatePlanning = isPrivatePlanningPath(anchorPath, folderRoot);
         let chars = 0;
         try {
             const stat = await vscode.workspace.fs.stat(uri);
             chars = stat.size;
         } catch { /* ignored below */ }
-        anchors.push({
-            path: anchorPath,
-            privatePlanning,
-            included: !privatePlanning || allowPrivate,
-            chars,
-            reason: privatePlanning && !allowPrivate ? 'private planning file; enable harmony.rules.includePrivateFiles to inject' : undefined,
+        entries.push({
+            uri,
+            anchor: {
+                path: anchorPath,
+                privatePlanning,
+                included: !privatePlanning || allowPrivate,
+                chars,
+                reason: privatePlanning && !allowPrivate ? 'private planning file; enable harmony.rules.includePrivateFiles to inject' : undefined,
+            },
         });
     }
-    return anchors;
+    return entries;
 }
 
-export async function loadRulesContext(): Promise<string> {
+export async function discoverRuleAnchors(options?: { includePrivateFiles?: boolean }): Promise<RuleAnchor[]> {
+    const entries = await discoverRuleAnchorEntries(options);
+    return entries.map(entry => entry.anchor);
+}
+
+export async function loadRulesContext(options?: { includePrivateFiles?: boolean }): Promise<string> {
     if (!rulesEnabled()) return '';
-    const anchors = await discoverRuleAnchors();
-    const included = anchors.filter(anchor => anchor.included);
+    const entries = await discoverRuleAnchorEntries(options);
+    const included = entries.filter(entry => entry.anchor.included);
     if (included.length === 0) return '';
 
-    const rootUris = new Map((await collectAnchorUris()).map(uri => [rel(uri), uri]));
     const blocks: string[] = [];
-    let remaining = maxRulesChars();
-    for (const anchor of included) {
-        if (remaining <= 0) break;
-        const uri = rootUris.get(anchor.path);
-        if (!uri) continue;
+    const budget = maxRulesChars();
+    let remaining = budget;
+    let omittedCount = 0;
+    for (let i = 0; i < included.length; i++) {
+        const { anchor, uri } = included[i];
+        if (remaining <= 0) {
+            omittedCount = included.length - i;
+            break;
+        }
         try {
             const raw = await fs.readFile(uri.fsPath, 'utf8');
             const content = raw.length > remaining ? raw.slice(0, remaining) + `\n...[rules truncated]` : raw;
-            remaining -= content.length;
+            remaining -= raw.length > remaining ? remaining : content.length;
             blocks.push(`--- ${anchor.path}${anchor.privatePlanning ? ' (private planning)' : ''} ---\n${content.trim()}\n--- end ${anchor.path} ---`);
         } catch { /* skip unreadable rule */ }
     }
 
     if (blocks.length === 0) return '';
-    return `\n\nHARMONY PROJECT RULES AND CONTEXT ANCHORS:\n${blocks.join('\n\n')}\n\nApply these rules quietly where relevant. If a rule conflicts with the user's current request, ask before overriding the current request.`;
+    const omittedNotice = omittedCount > 0
+        ? `\n[Harmony Rules Notice: ${omittedCount} lower-priority rule anchor(s) omitted after reaching the ${budget}-char prompt budget.]`
+        : '';
+    return `\n\nHARMONY PROJECT RULES AND CONTEXT ANCHORS:\n${blocks.join('\n\n')}${omittedNotice}\n\nApply these rules quietly where relevant. If a rule conflicts with the user's current request, ask before overriding the current request.`;
 }
 
 export async function formatRulesStatus(): Promise<string> {

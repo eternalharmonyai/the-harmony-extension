@@ -16,6 +16,9 @@
  *   - Cache preserves the ORIGINAL `retrieved` timestamp across cache hits.
  */
 import * as crypto from 'crypto';
+import * as fsSync from 'fs';
+import * as fs from 'fs/promises';
+import * as path from 'path';
 import { INSTITUTIONAL_SOURCES, createInstitutionalAdapter, harvest, MemoryIndexStore, type IndexStore } from './institutionalIndex';
 import { federate } from './federation';
 
@@ -25,6 +28,8 @@ export interface SearchHost {
     getConfig<T>(key: string, dflt?: T): T | undefined;
     getSecret(key: string): Promise<string | undefined>;
     workspaceRoot?: string;
+    /** Optional fetch override for deterministic offline gate tests. */
+    fetchImpl?: typeof fetch;
 }
 
 // ─── Public types ───────────────────────────────────────────────────────────
@@ -42,6 +47,25 @@ export type EngineId =
 export type Jurisdiction = 'US' | 'CN' | 'RU' | 'EU' | 'independent' | 'institutional' | 'unknown';
 export type EvidenceTier = 'snippet' | 'content';
 export type SearchMode = 'resolve' | 'corroborate' | 'federate';
+export type SearchType = 'text' | 'text_to_image' | 'image_to_image';
+
+export interface ImageRegion {
+    x_min?: number;
+    y_min?: number;
+    x_max?: number;
+    y_max?: number;
+}
+
+export interface SearchImageMatch {
+    /** Temporary 7-day link to the matched image served by DeepSeek's image service (or null). */
+    url: string | null;
+    /** Temporary 7-day link to the thumbnail served by DeepSeek's image service (or null). */
+    thumbnail_url: string | null;
+    /** Original image URL on the source page (may be omitted). */
+    originurl?: string;
+    /** Alt text of the matched image (empty string when absent). */
+    image_alt: string;
+}
 
 /** A single search result, shaped as a citation candidate. */
 export interface SearchCitation {
@@ -59,10 +83,16 @@ export interface SearchCitation {
     /** snippet = lead (not citable); content = operative text (citable). */
     evidence_tier: EvidenceTier;
     title?: string;
+    site_name?: string;
+    published_at?: string;
+    authority?: number;
+    rerank_score?: number;
+    image?: SearchImageMatch;
 }
 
 export interface SearchOutcome {
     mode: SearchMode;
+    searchType?: SearchType;
     query: string;
     generated: string;
     citations: SearchCitation[];
@@ -79,8 +109,19 @@ export interface SearchOutcome {
 }
 
 export interface SearchInput {
-    query: string;
+    /** Search query (1..10000 Unicode chars). Required for text and text_to_image; optional auxiliary query for image_to_image. */
+    query?: string;
     mode?: SearchMode;
+    /** Search modality: 'text' (default), 'text_to_image', or 'image_to_image' (DeepSeek Search API 2026-12-25). */
+    search_type?: SearchType;
+    /** HTTP(S) query image URL for image_to_image (max 8192 chars, no embedded credentials). */
+    image_url?: string;
+    /** Workspace-relative query image file path (PNG/JPEG/GIF/WebP <= 32 MiB) for image_to_image. */
+    image_path?: string;
+    /** Inline standard base64 query image (<= 32 MiB decoded) for programmatic image_to_image calls. */
+    image_base64?: string;
+    /** Optional normalized [0, 1] crop box {x_min, y_min, x_max, y_max} for image_to_image. */
+    image_region?: ImageRegion;
     depth?: 'basic' | 'advanced';
     freshness?: 'any' | 'day' | 'week' | 'month';
     max_results?: number;
@@ -144,8 +185,8 @@ function stripHtml(html: string): string {
 
 function classify(status: number | undefined, message?: string): EngineFailure['kind'] {
     if (status === 401 || status === 403) return 'auth';
-    if (status === 429) return 'quota';
-    if (status === undefined || status === 0 || status >= 500) return 'transient';
+    if (status === 402 || status === 429) return 'quota';
+    if (status === undefined || status === 0 || status === 408 || status >= 500) return 'transient';
     return 'other';
 }
 
@@ -161,8 +202,83 @@ function nowDate(): string {
     return new Date().toISOString().slice(0, 10); // YYYY-MM-DD (verdict retrieved format)
 }
 
-function cacheKeyFor(query: string, engine: string, site?: string, maxResults = 10): string {
-    const norm = `${engine}\u0000${query.trim().toLowerCase()}\u0000${site ?? ''}\u0000${maxResults}`;
+const DEEPSEEK_MAX_QUERY_CHARS = 10_000;
+const DEEPSEEK_MAX_IMAGE_URL_CHARS = 8_192;
+const DEEPSEEK_MAX_IMAGE_BYTES = 32 * 1024 * 1024; // 32 MiB per DeepSeek Search API spec
+const MAX_CACHE_ENTRIES = 256;
+const SAFE_HARMONY_IMAGE_PREFIX_RE = /^\.harmony\/(?:screenshots|assets|raster)\//i;
+const SENSITIVE_KEY_FILE_RE = /(?:^|\/)(?:.*\.(?:pem|key|pfx|p12|crt)|id_(?:rsa|ed25519|ecdsa|dsa)(?:[._-][a-z0-9._-]+)?|.*(?:secret|credential)s?\.(?:json|ya?ml|toml|txt|env))$/i;
+
+function isProtectedImageRelPath(relSlash: string): boolean {
+    const clean = relSlash.replace(/\\/g, '/');
+    if (SENSITIVE_KEY_FILE_RE.test(clean)) return true;
+    if (SAFE_HARMONY_IMAGE_PREFIX_RE.test(clean)) {
+        const sub = clean.replace(SAFE_HARMONY_IMAGE_PREFIX_RE, '');
+        return sub.split('/').some(seg => seg.startsWith('.') || /[ .]$/.test(seg));
+    }
+    // Block all dotfiles / dot-directories (.env, .git, .ssh, .aws, .npmrc, .vscode, .harmony/private, etc.)
+    // and Windows trailing-dot / trailing-space segment aliases (e.g. ".env.")
+    return clean.split('/').some(seg => seg.startsWith('.') || /[ .]$/.test(seg));
+}
+
+function clipUnicodeChars(input: string, maxChars: number): string {
+    return Array.from(input).slice(0, maxChars).join('');
+}
+
+function freshnessAfterDate(freshness: SearchInput['freshness']): string | undefined {
+    const dayMs = 24 * 60 * 60 * 1000;
+    if (freshness === 'day') return new Date(Date.now() - dayMs).toISOString().slice(0, 10);
+    if (freshness === 'week') return new Date(Date.now() - 7 * dayMs).toISOString().slice(0, 10);
+    if (freshness === 'month') return new Date(Date.now() - 30 * dayMs).toISOString().slice(0, 10);
+    return undefined;
+}
+
+function imageCacheFingerprint(opts?: Partial<SearchInput>, workspaceRoot?: string): string {
+    if (!opts || (opts.search_type ?? 'text') !== 'image_to_image') return '';
+    const region = opts.image_region
+        ? `${opts.image_region.x_min ?? 0},${opts.image_region.y_min ?? 0},${opts.image_region.x_max ?? 1},${opts.image_region.y_max ?? 1}`
+        : '';
+    let rawSource = '';
+    if (opts.image_url?.trim()) {
+        rawSource = `url:${opts.image_url.trim()}`;
+    } else if (opts.image_path?.trim()) {
+        const ws = workspaceRoot ? path.resolve(workspaceRoot) : '';
+        let statStamp = 'missing';
+        if (ws) {
+            try {
+                const full = path.isAbsolute(opts.image_path.trim())
+                    ? path.resolve(opts.image_path.trim())
+                    : path.resolve(ws, opts.image_path.trim());
+                const st = fsSync.statSync(full);
+                statStamp = `${st.size}:${st.mtimeMs}`;
+            } catch {
+                statStamp = 'err';
+            }
+        }
+        rawSource = `path:${ws}:${path.normalize(opts.image_path.trim())}:${statStamp}`;
+    } else if (opts.image_base64) {
+        rawSource = `b64:${crypto.createHash('sha256').update(opts.image_base64).digest('hex')}`;
+    }
+    return `${rawSource}|${region}`;
+}
+
+function cacheKeyFor(
+    query: string,
+    engine: string,
+    site?: string,
+    maxResults = 10,
+    extra?: { searchType?: SearchType; depth?: string; freshness?: string; imageFingerprint?: string },
+): string {
+    const norm = [
+        engine,
+        extra?.searchType ?? 'text',
+        query.trim().toLowerCase(),
+        site ?? '',
+        String(maxResults),
+        extra?.depth ?? 'basic',
+        extra?.freshness ?? 'any',
+        extra?.imageFingerprint ?? '',
+    ].join('\u0000');
     return crypto.createHash('sha256').update(norm).digest('hex');
 }
 
@@ -217,12 +333,21 @@ function cacheGet(key: string, ttlMs: number): SearchCitation[] | undefined {
         cache.delete(key);
         return undefined;
     }
-    // Returned citations keep their ORIGINAL `retrieved` (never overwritten).
-    return entry.citations;
+    // Returned citations keep their ORIGINAL `retrieved` (never overwritten) and clone to prevent caller mutation.
+    return entry.citations.map(c => ({ ...c, image: c.image ? { ...c.image } : undefined }));
 }
 
 function cacheSet(key: string, citations: SearchCitation[]): void {
-    cache.set(key, { citations, savedAt: nowIso() });
+    if (cache.has(key)) cache.delete(key);
+    while (cache.size >= MAX_CACHE_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+    }
+    cache.set(key, {
+        citations: citations.map(c => ({ ...c, image: c.image ? { ...c.image } : undefined })),
+        savedAt: nowIso(),
+    });
 }
 
 function freshnessTtl(freshness: SearchInput['freshness']): number {
@@ -236,17 +361,31 @@ function freshnessTtl(freshness: SearchInput['freshness']): number {
 
 // ─── Engine adapters ────────────────────────────────────────────────────────
 
+interface AdapterSearchOptions {
+    maxResults: number;
+    site?: string;
+    depth?: string;
+    freshness?: SearchInput['freshness'];
+    searchType?: SearchType;
+    imageUrl?: string;
+    imagePath?: string;
+    imageBase64?: string;
+    imageRegion?: ImageRegion;
+    oriQuestion?: string;
+}
+
 interface EngineAdapter {
     id: EngineId;
     label: string;
     jurisdiction: Jurisdiction;
     available(host: SearchHost): Promise<boolean>;
-    search(query: string, opts: { maxResults: number; site?: string; depth?: string }, host: SearchHost): Promise<SearchCitation[]>;
+    search(query: string, opts: AdapterSearchOptions, host: SearchHost): Promise<SearchCitation[]>;
 }
 
-async function ddgSearch(query: string, opts: { maxResults: number; site?: string }): Promise<SearchCitation[]> {
+async function ddgSearch(query: string, opts: { maxResults: number; site?: string }, host?: SearchHost): Promise<SearchCitation[]> {
     const q = opts.site ? `site:${opts.site} ${query}` : query;
-    const res = await fetch(`${DDG_HTML}?q=${encodeURIComponent(q)}`, {
+    const doFetch = host?.fetchImpl ?? fetch;
+    const res = await doFetch(`${DDG_HTML}?q=${encodeURIComponent(q)}`, {
         headers: { 'User-Agent': UA },
         signal: AbortSignal.timeout(15000),
     });
@@ -292,7 +431,8 @@ async function cseSearch(query: string, opts: { maxResults: number; site?: strin
     const num = Math.min(10, Math.max(1, opts.maxResults));
     const params = new URLSearchParams({ key, cx, q: query, num: String(num) });
     if (opts.site) params.set('siteSearch', opts.site);
-    const res = await fetch(`${CSE_API}?${params.toString()}`, {
+    const doFetch = host.fetchImpl ?? fetch;
+    const res = await doFetch(`${CSE_API}?${params.toString()}`, {
         headers: { 'User-Agent': UA },
         signal: AbortSignal.timeout(15000),
     });
@@ -311,21 +451,225 @@ async function cseSearch(query: string, opts: { maxResults: number; site?: strin
     }));
 }
 
-async function deepseekSearch(query: string, opts: { maxResults: number; site?: string; depth?: string }, host: SearchHost): Promise<SearchCitation[]> {
+function hasSupportedImageMagic(buf: Buffer): boolean {
+    if (buf.length < 12) return false;
+    // PNG: 89 50 4E 47 0D 0A 1A 0A
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+    // JPEG: FF D8 FF
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+    // GIF87a / GIF89a
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true;
+    // WebP: RIFF....WEBP
+    if (
+        buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+        buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function validateImageUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) throw failure('other', 'image_url cannot be empty');
+    if (trimmed.length > DEEPSEEK_MAX_IMAGE_URL_CHARS) {
+        throw failure('other', `image_url exceeds ${DEEPSEEK_MAX_IMAGE_URL_CHARS} characters`);
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        throw failure('other', 'image_url must be a valid HTTP or HTTPS URL');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw failure('other', 'image_url must use http:// or https://');
+    }
+    if (!parsed.hostname) {
+        throw failure('other', 'image_url must include a hostname');
+    }
+    if (parsed.username || parsed.password) {
+        throw failure('other', 'image_url must not contain embedded username or password credentials');
+    }
+    return trimmed;
+}
+
+function normalizeImageRegion(region?: ImageRegion): Required<ImageRegion> | undefined {
+    if (!region) return undefined;
+    const x_min = region.x_min ?? 0;
+    const y_min = region.y_min ?? 0;
+    const x_max = region.x_max ?? 1;
+    const y_max = region.y_max ?? 1;
+    for (const [label, v] of [['x_min', x_min], ['y_min', y_min], ['x_max', x_max], ['y_max', y_max]] as const) {
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
+            throw failure('other', `image_region.${label} must be a finite number between 0 and 1`);
+        }
+    }
+    if (!(x_max > x_min) || !(y_max > y_min)) {
+        throw failure('other', 'image_region requires x_max > x_min and y_max > y_min');
+    }
+    return { x_min, y_min, x_max, y_max };
+}
+
+async function resolveWorkspaceImageBase64(imagePath: string, workspaceRoot?: string): Promise<string> {
+    if (!workspaceRoot) {
+        throw failure('other', 'image_path requires an open workspace folder');
+    }
+    const raw = imagePath.trim();
+    if (!raw) throw failure('other', 'image_path cannot be empty');
+    if (
+        raw.includes('\0') ||
+        /^\\\\[?.]\\/.test(raw) ||
+        /^[a-zA-Z]:(?![\/\\])/.test(raw) ||
+        (process.platform === 'win32' && (path.isAbsolute(raw) ? raw.slice(2).includes(':') : raw.includes(':')))
+    ) {
+        throw failure('other', 'image_path contains disallowed path characters');
+    }
+    const wsReal = fsSync.realpathSync(path.resolve(workspaceRoot));
+    const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(wsReal, raw);
+    const relCheck = path.relative(wsReal, candidate);
+    if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        throw failure('other', 'image_path must stay inside the open workspace');
+    }
+    if (isProtectedImageRelPath(relCheck)) {
+        throw failure('other', 'image_path points to a protected path');
+    }
+    // Reject symlinks/junctions anywhere along the relative ancestor chain
+    const parts = relCheck.split(/[\/\\]/).filter(Boolean);
+    let walkCur = wsReal;
+    for (let i = 0; i < parts.length; i += 1) {
+        walkCur = path.join(walkCur, parts[i]);
+        let stStep: fsSync.Stats;
+        try {
+            stStep = await fs.lstat(walkCur);
+        } catch {
+            throw failure('other', `image_path not found: ${raw}`);
+        }
+        if (stStep.isSymbolicLink()) {
+            throw failure('other', 'image_path must be a regular workspace file (symlinks/junctions are not allowed)');
+        }
+        if (i === parts.length - 1 && !stStep.isFile()) {
+            throw failure('other', 'image_path must be a regular workspace file');
+        }
+    }
+    const fileReal = await fs.realpath(candidate);
+    const realRel = path.relative(wsReal, fileReal);
+    if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        throw failure('other', 'image_path resolves outside the open workspace');
+    }
+    if (isProtectedImageRelPath(realRel)) {
+        throw failure('other', 'image_path points to a protected path');
+    }
+    const st = await fs.stat(fileReal);
+    if (st.size <= 0 || st.size > DEEPSEEK_MAX_IMAGE_BYTES) {
+        throw failure('other', `image_path must be between 1 byte and 32 MiB (got ${st.size} bytes)`);
+    }
+    const buf = await fs.readFile(fileReal);
+    if (!hasSupportedImageMagic(buf)) {
+        throw failure('other', 'image_path must be a valid PNG, JPEG, GIF, or WebP image');
+    }
+    return buf.toString('base64');
+}
+
+function normalizeInlineBase64(rawBase64: string): string {
+    const stripped = rawBase64.trim().replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '').replace(/\s+/g, '');
+    if (!stripped || !/^[A-Za-z0-9+/]+={0,2}$/.test(stripped)) {
+        throw failure('other', 'image_base64 is not valid standard base64');
+    }
+    const buf = Buffer.from(stripped, 'base64');
+    if (buf.length <= 0 || buf.length > DEEPSEEK_MAX_IMAGE_BYTES) {
+        throw failure('other', `image_base64 decoded size must be at most 32 MiB (got ${buf.length} bytes)`);
+    }
+    if (!hasSupportedImageMagic(buf)) {
+        throw failure('other', 'image_base64 must decode to a valid PNG, JPEG, GIF, or WebP image');
+    }
+    return stripped;
+}
+
+function formatImageSearchContentSegments(segments: unknown): string {
+    if (!Array.isArray(segments) || segments.length === 0) return '';
+    const parts: string[] = [];
+    for (const seg of segments) {
+        if (!seg || typeof seg !== 'object') continue;
+        const s = seg as Record<string, unknown>;
+        if (s.type === 'text' && typeof s.text === 'string' && s.text.trim()) {
+            parts.push(s.text.trim());
+        } else if (s.type === 'image' && typeof s.img_url === 'string' && s.img_url.trim()) {
+            const alt = typeof s.img_alt === 'string' && s.img_alt.trim() ? s.img_alt.trim() : 'image';
+            parts.push(`[image: ${alt}](${s.img_url.trim()})`);
+        }
+    }
+    return parts.join('\n');
+}
+
+async function deepseekSearch(query: string, opts: AdapterSearchOptions, host: SearchHost): Promise<SearchCitation[]> {
     const key = (await host.getSecret('harmony.deepseekApiKey'))?.trim();
     if (!key) throw failure('auth', 'missing harmony.deepseekApiKey');
-    const qRaw = opts.site ? `site:${opts.site} ${query}` : query;
-    // DeepSeek /v1/tools/search requires 1..128 Unicode characters
-    const q = Array.from(qRaw.trim()).slice(0, 128).join('');
+    const searchType: SearchType = opts.searchType ?? 'text';
+    if (searchType !== 'text' && searchType !== 'text_to_image' && searchType !== 'image_to_image') {
+        throw failure('other', `unsupported search_type: ${String(searchType)}`);
+    }
+
+    const trimmedQuery = query.trim();
+    if ((searchType === 'text' || searchType === 'text_to_image') && !trimmedQuery) {
+        throw failure('other', `query is required for search_type="${searchType}"`);
+    }
+    if (searchType !== 'image_to_image' && (opts.imageUrl || opts.imagePath || opts.imageBase64 || opts.imageRegion)) {
+        throw failure('other', `image parameters are only accepted when search_type="image_to_image"`);
+    }
+
+    let qForApi = trimmedQuery;
+    if (searchType === 'text') {
+        if (opts.site) qForApi = `site:${opts.site} ${qForApi}`;
+        const afterDate = freshnessAfterDate(opts.freshness);
+        if (afterDate && !/\b(?:after|before):\d{4}/i.test(qForApi)) {
+            qForApi = `${qForApi} after:${afterDate}`;
+        }
+    }
+    // DeepSeek /v1/tools/search supports 1..10,000 Unicode characters
+    const q = qForApi ? clipUnicodeChars(qForApi, DEEPSEEK_MAX_QUERY_CHARS) : '';
+    const oriRaw = (opts.oriQuestion ?? trimmedQuery).trim();
+    const oriQuestion = oriRaw ? clipUnicodeChars(oriRaw, DEEPSEEK_MAX_QUERY_CHARS) : null;
     const count = Math.min(50, Math.max(1, opts.maxResults));
     const needContent = opts.depth === 'advanced';
-    const body = {
-        query: q,
+
+    const body: Record<string, unknown> = {
+        type: searchType,
         count,
-        ori_question: Array.from(query.trim()).slice(0, 128).join('') || null,
+        ori_question: oriQuestion,
         need_content: needContent,
     };
-    const res = await fetch(DEEPSEEK_SEARCH_API, {
+    if (q) {
+        body.query = q;
+    }
+
+    if (searchType === 'image_to_image') {
+        const providedSources = [
+            opts.imageUrl ? 'image_url' : '',
+            opts.imagePath ? 'image_path' : '',
+            opts.imageBase64 ? 'image_base64' : '',
+        ].filter(Boolean);
+        if (providedSources.length === 0) {
+            throw failure('other', 'search_type="image_to_image" requires exactly one of image_url, image_path, or image_base64');
+        }
+        if (providedSources.length > 1) {
+            throw failure('other', `search_type="image_to_image" accepts only one image source (got ${providedSources.join(' + ')})`);
+        }
+        const imageObj: Record<string, unknown> = {};
+        if (opts.imageUrl) {
+            imageObj.url = validateImageUrl(opts.imageUrl);
+        } else if (opts.imagePath) {
+            imageObj.base64 = await resolveWorkspaceImageBase64(opts.imagePath, host.workspaceRoot);
+        } else if (opts.imageBase64) {
+            imageObj.base64 = normalizeInlineBase64(opts.imageBase64);
+        }
+        const region = normalizeImageRegion(opts.imageRegion);
+        if (region) imageObj.region = region;
+        body.image = imageObj;
+    }
+
+    const doFetch = host.fetchImpl ?? fetch;
+    const timeoutMs = searchType === 'image_to_image' ? 25_000 : 15_000;
+    const res = await doFetch(DEEPSEEK_SEARCH_API, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -333,23 +677,51 @@ async function deepseekSearch(query: string, opts: { maxResults: number; site?: 
             'User-Agent': UA,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) throw failure(classify(res.status), `DeepSeek Search HTTP ${res.status}`, res.status);
+    if (!res.ok) {
+        let detail = '';
+        try {
+            const errJson = (await res.json()) as any;
+            const msg = errJson?.error?.message ?? errJson?.message;
+            if (typeof msg === 'string' && msg.trim()) detail = `: ${msg.trim().slice(0, 240)}`;
+        } catch {
+            // ignore non-JSON error body
+        }
+        throw failure(classify(res.status), `DeepSeek Search HTTP ${res.status}${detail}`, res.status);
+    }
     const data = (await res.json()) as any;
     const items: any[] = Array.isArray(data?.results) ? data.results : [];
     return items.slice(0, opts.maxResults).map((it, i) => {
-        const hasOperativeContent = needContent && typeof it.content === 'string' && it.content.trim().length > 0;
-        const verbatim = (hasOperativeContent ? it.content : (it.summary || it.snippet || '')).trim();
+        const contentText = searchType === 'text'
+            ? (typeof it.content === 'string' ? it.content.trim() : '')
+            : formatImageSearchContentSegments(it.content);
+        const hasOperativeContent = needContent && contentText.length > 0;
+        const fallbackSummary = (it.summary || it.snippet || it.image?.image_alt || it.title || '').trim();
+        const verbatim = hasOperativeContent ? contentText : fallbackSummary;
+        const sourceUrl = String(it.url || it.image?.originurl || it.image?.url || '');
+        const imgObj = it.image && typeof it.image === 'object'
+            ? {
+                url: typeof it.image.url === 'string' ? it.image.url : null,
+                thumbnail_url: typeof it.image.thumbnail_url === 'string' ? it.image.thumbnail_url : null,
+                originurl: typeof it.image.originurl === 'string' && it.image.originurl ? it.image.originurl : undefined,
+                image_alt: typeof it.image.image_alt === 'string' ? it.image.image_alt : '',
+            }
+            : undefined;
         return {
             verbatim,
-            source: String(it.url ?? ''),
+            source: sourceUrl,
             retrieved: nowDate(),
             engine: 'deepseek',
             jurisdiction: (opts.site ? 'institutional' : 'CN') as Jurisdiction,
             rank: i + 1,
             evidence_tier: (hasOperativeContent ? 'content' : 'snippet') as EvidenceTier,
             title: typeof it.title === 'string' ? it.title : undefined,
+            site_name: typeof it.site_name === 'string' && it.site_name ? it.site_name : undefined,
+            published_at: typeof it.date === 'string' && it.date ? it.date : undefined,
+            authority: typeof it.authority === 'number' ? it.authority : undefined,
+            rerank_score: typeof it.rerank_score === 'number' ? it.rerank_score : undefined,
+            image: imgObj,
         };
     }).filter(c => Boolean(c.source));
 }
@@ -394,7 +766,7 @@ const adapters: Record<EngineId, EngineAdapter> = {
     'ddg': {
         id: 'ddg', label: 'DuckDuckGo (no-key floor)', jurisdiction: 'US',
         available: async () => true,
-        search: (q, o) => ddgSearch(q, o),
+        search: (q, o, h) => ddgSearch(q, o, h),
     },
     'brave': {
         id: 'brave', label: 'Brave (own crawler)', jurisdiction: 'US',
@@ -421,13 +793,22 @@ const adapters: Record<EngineId, EngineAdapter> = {
 // ─── Resolve (default) ──────────────────────────────────────────────────────
 
 async function resolve(query: string, opts: SearchInput, host: SearchHost): Promise<SearchOutcome> {
-    const order: EngineId[] = opts.engines?.length ? (opts.engines as EngineId[]) : ['deepseek', 'google-cse', 'gemini', 'ddg'];
+    const searchType: SearchType = opts.search_type ?? 'text';
+    const isImageSearch = searchType === 'text_to_image' || searchType === 'image_to_image';
+    const requestedOrder: EngineId[] = opts.engines?.length
+        ? (opts.engines as EngineId[])
+        : (isImageSearch ? ['deepseek'] : ['deepseek', 'google-cse', 'gemini', 'ddg']);
     const citations: SearchCitation[] = [];
     const used: string[] = [];
     const skipped: { engine: string; reason: string }[] = [];
     const maxResults = opts.max_results ?? 10;
+    const imgFp = imageCacheFingerprint(opts, host.workspaceRoot);
 
-    for (const id of order) {
+    for (const id of requestedOrder) {
+        if (isImageSearch && id !== 'deepseek') {
+            skipped.push({ engine: id, reason: 'image search requires deepseek engine' });
+            continue;
+        }
         const adapter = adapters[id];
         if (!adapter) { skipped.push({ engine: id, reason: 'unknown engine' }); continue; }
         if (isEngineCold(id)) { skipped.push({ engine: id, reason: 'cold (recent auth/quota failure)' }); continue; }
@@ -435,7 +816,12 @@ async function resolve(query: string, opts: SearchInput, host: SearchHost): Prom
         try { available = await adapter.available(host); } catch { available = false; }
         if (!available) { skipped.push({ engine: id, reason: 'no key / unavailable' }); continue; }
 
-        const key = cacheKeyFor(query, id, opts.site, maxResults);
+        const key = cacheKeyFor(query, id, opts.site, maxResults, {
+            searchType,
+            depth: opts.depth,
+            freshness: opts.freshness,
+            imageFingerprint: imgFp,
+        });
         const cached = cacheGet(key, freshnessTtl(opts.freshness));
         if (cached) {
             citations.push(...cached);
@@ -444,15 +830,28 @@ async function resolve(query: string, opts: SearchInput, host: SearchHost): Prom
         }
 
         try {
-            const results = await withRetry(() => adapter.search(query, { maxResults, site: opts.site, depth: opts.depth }, host));
+            const results = await withRetry(() => adapter.search(query, {
+                maxResults,
+                site: opts.site,
+                depth: opts.depth,
+                freshness: opts.freshness,
+                searchType,
+                imageUrl: opts.image_url,
+                imagePath: opts.image_path,
+                imageBase64: opts.image_base64,
+                imageRegion: opts.image_region,
+                oriQuestion: query,
+            }, host));
             recordEngineHealth(id, true);
-            meterRecord(id);
-            used.push(id);
             if (results.length > 0) {
+                // DeepSeek Search bills only HTTP 200 with non-empty results
+                meterRecord(id);
                 cacheSet(key, results);
                 citations.push(...results);
+                used.push(id);
                 break;
             }
+            used.push(id);
             skipped.push({ engine: id, reason: 'empty results (fanning out)' });
         } catch (e: any) {
             const kind = e?.kind ?? classify(e?.status, e?.error);
@@ -462,7 +861,8 @@ async function resolve(query: string, opts: SearchInput, host: SearchHost): Prom
         }
     }
 
-    return { mode: 'resolve', query, generated: nowIso(), citations, enginesUsed: used, enginesSkipped: skipped };
+    const displayQuery = query || (searchType === 'image_to_image' ? '(image_to_image)' : '');
+    return { mode: 'resolve', searchType, query: displayQuery, generated: nowIso(), citations, enginesUsed: used, enginesSkipped: skipped };
 }
 
 /**
@@ -515,14 +915,27 @@ async function corroborate(query: string, opts: SearchInput, host: SearchHost): 
 
     const perEngine = await Promise.all(candidates.map(async id => {
         const adapter = adapters[id];
-        const key = cacheKeyFor(query, id, opts.site, maxResults);
+        const key = cacheKeyFor(query, id, opts.site, maxResults, {
+            searchType: 'text',
+            depth: opts.depth,
+            freshness: opts.freshness,
+        });
         const cached = cacheGet(key, freshnessTtl(opts.freshness));
         if (cached) { recordEngineHealth(id, true); return { engine: id, citations: cached, ok: true }; }
         try {
-            const results = await withRetry(() => adapter.search(query, { maxResults, site: opts.site, depth: opts.depth }, host));
+            const results = await withRetry(() => adapter.search(query, {
+                maxResults,
+                site: opts.site,
+                depth: opts.depth,
+                freshness: opts.freshness,
+                searchType: 'text',
+                oriQuestion: query,
+            }, host));
             recordEngineHealth(id, true);
-            meterRecord(id);
-            if (results.length > 0) cacheSet(key, results);
+            if (results.length > 0) {
+                meterRecord(id);
+                cacheSet(key, results);
+            }
             return { engine: id, citations: results, ok: true };
         } catch (e: any) {
             const kind = e?.kind ?? classify(e?.status, e?.error);
@@ -670,15 +1083,28 @@ async function primarySource(query: string, opts: SearchInput, _host: SearchHost
 // ─── Entry point ────────────────────────────────────────────────────────────
 
 export async function runSearch(host: SearchHost, input: SearchInput): Promise<SearchOutcome> {
+    const searchType: SearchType = input.search_type ?? 'text';
+    if (searchType !== 'text' && searchType !== 'text_to_image' && searchType !== 'image_to_image') {
+        throw new Error(`invalid search_type: ${String(searchType)} (expected text, text_to_image, or image_to_image)`);
+    }
     const query = (input.query ?? '').trim();
-    if (!query) throw new Error('missing query');
+    if (!query && searchType !== 'image_to_image') {
+        throw new Error('missing query');
+    }
+    const maxCap = searchType === 'text' ? 20 : 50;
     const opts: SearchInput = {
         ...input,
+        search_type: searchType,
         mode: input.mode ?? 'resolve',
         depth: input.depth ?? 'basic',
         freshness: input.freshness ?? 'any',
-        max_results: Math.max(1, Math.min(20, Number(input.max_results) || 10)),
+        max_results: Math.max(1, Math.min(maxCap, Number(input.max_results) || 10)),
     };
+
+    if (searchType !== 'text') {
+        // DeepSeek's in-house image search handles text_to_image and image_to_image directly.
+        return resolve(query, opts, host);
+    }
 
     if (opts.site === 'primary') {
         return primarySource(query, opts, host);
@@ -707,4 +1133,11 @@ export function institutionalDomains(): Record<string, string> {
 /** Fresh API calls per engine this session (for the tool's footer). */
 export function meterSnapshot(): Record<string, number> {
     return Object.fromEntries(meter.entries());
+}
+
+/** Deterministic state reset for offline verification gates. */
+export function resetSearchStateForTests(): void {
+    health.clear();
+    meter.clear();
+    cache.clear();
 }
